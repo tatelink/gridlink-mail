@@ -61,6 +61,7 @@ class LocalSearchFolderFilterSqlTest {
                 )
                 """.trimIndent(),
             )
+            st.executeUpdate("CREATE TABLE emails(accountId TEXT, id TEXT, mailboxId TEXT, PRIMARY KEY(accountId, id))")
         }
     }
 
@@ -199,5 +200,57 @@ class LocalSearchFolderFilterSqlTest {
         folder("mb-inbox", role = "inbox")
 
         assertEquals(emptyList<String>(), search("token*"))
+    }
+
+    // ---- one folder ----
+
+    private fun cached(emailId: String, mailboxId: String, accountId: String = "acc") {
+        db.prepareStatement("INSERT INTO emails VALUES(?, ?, ?)").use {
+            it.setString(1, accountId); it.setString(2, emailId); it.setString(3, mailboxId); it.executeUpdate()
+        }
+    }
+
+    /** The ids the shipped one-folder query returns. */
+    private fun searchFolder(match: String, mailboxId: String, accountId: String = "acc"): List<String> {
+        val (sql, order) = DaoQuerySource.bindOrder(
+            DaoQuerySource.daoQuery("EmailFtsDao", "searchFolder"),
+            listParams = emptyMap(),
+        )
+        return db.prepareStatement(sql).use { ps ->
+            order.forEachIndexed { i, name ->
+                when (name) {
+                    "match" -> ps.setString(i + 1, match)
+                    "accountId" -> ps.setString(i + 1, accountId)
+                    "mailboxId" -> ps.setString(i + 1, mailboxId)
+                    "limit" -> ps.setInt(i + 1, 50)
+                    else -> error("Unexpected parameter ':$name' in EmailFtsDao.searchFolder")
+                }
+            }
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString("emailId")) } }
+        }
+    }
+
+    @Test fun aFolderSearchReturnsThatFolderOfThatAccountOnly() {
+        index("here", "mb-archive")
+        index("elsewhere", "mb-inbox")
+        index("other-account", "mb-archive", accountId = "acc2")
+
+        assertEquals(listOf("here"), searchFolder("token*", "mb-archive"))
+    }
+
+    @Test fun aFolderSearchReachesTrash() {
+        folder("mb-trash", role = "trash")
+        index("binned", "mb-trash")
+
+        assertEquals(listOf("binned"), searchFolder("token*", "mb-trash"))
+    }
+
+    /** The label on the index row is never rewritten, so a moved message still wears the old folder's. */
+    @Test fun aMovedMessageIsFoundWhereItIsNow_notWhereItWasIndexed() {
+        index("moved", "mb-inbox")
+        cached("moved", "mb-archive")
+
+        assertEquals(emptyList<String>(), searchFolder("token*", "mb-inbox"))
+        assertEquals(listOf("moved"), searchFolder("token*", "mb-archive"))
     }
 }

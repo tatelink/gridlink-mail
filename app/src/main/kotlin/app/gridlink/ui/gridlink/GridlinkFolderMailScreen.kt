@@ -1,7 +1,9 @@
 package app.gridlink.ui.gridlink
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,13 +17,19 @@ import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkSpacing
@@ -131,6 +139,16 @@ fun GridlinkFolderMailScreen(
      */
     onMoveMessage: ((GridlinkMessage) -> Unit)? = null,
     onCompose: () -> Unit = {},
+    /** The answer to what [onSearchQuery] last asked. See [GridlinkMailContent.search]. */
+    search: GridlinkSearchContent? = null,
+    /**
+     * What the search pill says, with the folder to look in or null for all mail, or null when
+     * nothing can answer, which leaves the pill undrawn for [onEmpty]'s reason.
+     *
+     * A search opened inside a folder starts in that folder: the reader walked into it first. It is
+     * also the only search that reaches Trash and Junk, which an all-mail one leaves out.
+     */
+    onSearchQuery: ((query: String, folderId: String?) -> Unit)? = null,
     /** §7's reading pane, or null when the window is too narrow for one. */
     sidePane: (@Composable () -> Unit)? = null,
     /**
@@ -139,6 +157,8 @@ fun GridlinkFolderMailScreen(
      * that looks stuck.
      */
     currentId: String? = null,
+    /** An open message is drawn over this list. See [GridlinkSearchPill]. */
+    covered: Boolean = false,
 ) {
     val chrome = LocalGridlinkChrome.current
     val scope = rememberCoroutineScope()
@@ -169,6 +189,15 @@ fun GridlinkFolderMailScreen(
     // folder's rows for a frame; painting them under this title would be indistinguishable from the
     // truth. Treated as not-yet-arrived, which is what it is.
     val current = mail?.takeIf { it.id == folder.id }
+
+    var searchQuery by rememberSaveable(folder.id) { mutableStateOf("") }
+    var searchHere by rememberSaveable(folder.id) { mutableStateOf(true) }
+    var searchOpen by remember(folder.id) { mutableStateOf(false) }
+    val activeQuery = searchQuery.trim()
+    // Restored text was never heard upstream, the inbox's rule. See [GridlinkMessageListScreen].
+    LaunchedEffect(folder.id) {
+        if (activeQuery.isNotEmpty()) onSearchQuery?.invoke(searchQuery, folder.id.takeIf { searchHere })
+    }
     val loading = mail != null && (current == null || current.loading)
 
     // Keyed on the id rather than the folder, so renaming the open mailbox retitles the panel without
@@ -279,6 +308,32 @@ fun GridlinkFolderMailScreen(
         }
     }
 
+    val searchPill: (@Composable () -> Unit)? = onSearchQuery?.let { report ->
+        {
+            // Keyed so another mailbox opens with its pill folded.
+            key(folder.id) {
+                GridlinkSearchPill(
+                    query = searchQuery,
+                    onQueryChange = {
+                        searchQuery = it
+                        report(it, folder.id.takeIf { searchHere })
+                    },
+                    onExpandedChange = {
+                        searchOpen = it
+                        // The next search starts in this folder again.
+                        if (!it) searchHere = true
+                    },
+                    covered = covered,
+                    placeholder = if (searchHere) {
+                        stringResource(R.string.gl_list_search_in, folder.name)
+                    } else {
+                        stringResource(R.string.search_field_label)
+                    },
+                )
+            }
+        }
+    }
+
     GridlinkScaffold(
         modifier = modifier,
         destination = destination,
@@ -288,10 +343,26 @@ fun GridlinkFolderMailScreen(
         // Beside the name, which is where Tate asked for it and also the only place it reads
         // correctly. The nav pill is the row of places you can go; this is a thing you do to the
         // FOLDER, and the folder is what the chrome row's title names.
-        trailing = emptyAction,
+        trailing = if (searchPill == null) {
+            emptyAction
+        } else {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // An open pill needs the room, and emptying a folder is not part of searching it.
+                    if (!searchOpen) emptyAction?.invoke()
+                    searchPill()
+                }
+            }
+        },
         header = {
             GridlinkHeader(
+                // The inbox's rule: an open pill leaves the name one letter and a "…", so it goes.
+                modifier = Modifier.graphicsLayer { alpha = if (searchOpen) 0f else 1f },
                 title = folder.name,
+                fitTitle = true,
                 unread = folder.unread,
                 // 🔴 No count of what is listed. The list holds what has been cached, which on a
                 // mailbox nothing has fully fetched is a fraction of what is really there, so a
@@ -300,7 +371,21 @@ fun GridlinkFolderMailScreen(
             )
         },
     ) {
-        body()
+        if (onSearchQuery != null && activeQuery.isNotEmpty()) {
+            GridlinkSearchResults(
+                query = activeQuery,
+                search = search,
+                gutter = 0.dp,
+                currentId = currentId,
+                scope = GridlinkSearchScope(folder.id, folder.name, searchHere) { here ->
+                    searchHere = here
+                    onSearchQuery(searchQuery, folder.id.takeIf { here })
+                },
+                onOpenMessage = onOpenMessage,
+            )
+        } else {
+            body()
+        }
     }
 
     actionOn?.let { message ->

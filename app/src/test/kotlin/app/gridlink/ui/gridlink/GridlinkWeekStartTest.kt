@@ -58,4 +58,15 @@ class GridlinkWeekStartTest {
         assertEquals(6, WeekStart.index(sunday, DayOfWeek.MONDAY))
         assertEquals(0, WeekStart.index(sunday, DayOfWeek.SUNDAY))
     }
+
+    @Test
+    fun `day names that do not fit their columns become single letters, all of them`() {
+        val days = List(7) { LocalDate.of(2026, 12, 13).plusDays(it.toLong()) }
+        val names = listOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+        assertEquals(names, dayColumnHeads(days, names) { true })
+        val initials = weekdayInitials(DayOfWeek.SUNDAY)
+        assertEquals(initials, dayColumnHeads(days, names) { it != "WED" })
+        // A run that starts midweek keeps its own order.
+        assertEquals(initials.subList(3, 6), dayColumnHeads(days.subList(3, 6), names.subList(3, 6)) { false })
+    }
 }

@@ -935,6 +935,8 @@
     <string name="gridlink_full_screen">Volledig scherm</string>
     <string name="gridlink_exit_full_screen">Volledig scherm sluiten</string>
     <string name="gridlink_search_empty_hint">Probeer minder of andere woorden. Zoeken kijkt al in alle mappen.</string>
+    <string name="gl_list_search_in">%1$s doorzoeken</string>
+    <string name="gl_list_search_empty_here_hint">Probeer minder of andere woorden, of doorzoek alle e-mail.</string>
     <string name="gl_cal_loading">Laden</string>
     <string name="gl_cal_not_synced">Niet zo ver gesynchroniseerd</string>
     <plurals name="gl_cal_event_count">

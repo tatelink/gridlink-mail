@@ -681,7 +681,8 @@ class JmapClient internal constructor(
     }
 
     /**
-     * Full-text search across the account (Email/query `text` filter + Email/get).
+     * Full-text search across the account (Email/query `text` filter + Email/get), or inside
+     * [inMailboxId] alone when it names a mailbox.
      *
      * Returns both counts — see [SearchPage]: the caller has to know whether the query hit its cap
      * and whether the get brought back everything the query matched before it may put a number on
@@ -694,8 +695,9 @@ class JmapClient internal constructor(
         limit: Int,
         auth: JmapAuth,
         excludeMailboxIds: List<String> = emptyList(),
+        inMailboxId: String? = null,
     ): SearchPage = withContext(Dispatchers.IO) {
-        val filter = searchFilter(query, excludeMailboxIds)
+        val filter = searchFilter(query, excludeMailboxIds, inMailboxId)
         val payload = buildJsonObject {
             putJsonArray("using") {
                 add(Jmap.CORE_CAPABILITY)
@@ -3203,7 +3205,11 @@ class JmapClient internal constructor(
  * Pure and separate from the request so the combination is unit-testable; callers must have
  * checked [SearchQuery.isEmpty] first (an empty filter would match the whole account).
  */
-internal fun searchFilter(query: SearchQuery, excludeMailboxIds: List<String> = emptyList()): JsonObject {
+internal fun searchFilter(
+    query: SearchQuery,
+    excludeMailboxIds: List<String> = emptyList(),
+    inMailboxId: String? = null,
+): JsonObject {
     val conditions = mutableListOf<JsonObjectBuilder.() -> Unit>()
     if (query.text.isNotBlank()) conditions.add { put("text", query.text.trim()) }
     if (query.from.isNotBlank()) conditions.add { put("from", query.from.trim()) }
@@ -3230,6 +3236,7 @@ internal fun searchFilter(query: SearchQuery, excludeMailboxIds: List<String> = 
     if (excludeMailboxIds.isNotEmpty()) conditions.add {
         putJsonArray("inMailboxOtherThan") { excludeMailboxIds.forEach { add(it) } }
     }
+    inMailboxId?.let { id -> conditions.add { put("inMailbox", id) } }
     return buildJsonObject {
         if (conditions.size == 1) {
             conditions[0]()

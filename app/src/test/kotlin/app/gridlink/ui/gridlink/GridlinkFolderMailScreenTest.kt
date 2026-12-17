@@ -1,5 +1,10 @@
 package app.gridlink.ui.gridlink
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -15,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import app.gridlink.ui.theme.GridlinkMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -45,7 +51,10 @@ class GridlinkFolderMailScreenTest {
     private val actions = mutableListOf<Pair<Set<String>, GridlinkMailAction>>()
     private val moved = mutableListOf<GridlinkMessage>()
     private val selected = mutableListOf<GridlinkDestination>()
+    private val asked = mutableListOf<Pair<String, String?>>()
     private var emptied = 0
+    private var covered by mutableStateOf(false)
+    private var back: OnBackPressedDispatcher? = null
     private var composed = 0
 
     private fun show(
@@ -55,8 +64,11 @@ class GridlinkFolderMailScreenTest {
         wireMove: Boolean = true,
         wireEmpty: Boolean = true,
         currentId: String? = null,
+        wireSearch: Boolean = false,
+        search: GridlinkSearchContent? = null,
     ) {
         rule.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             GridlinkApp(initialModeOverride = GridlinkMode.DAY) {
                 GridlinkFolderMailScreen(
                     folder = folder,
@@ -69,6 +81,9 @@ class GridlinkFolderMailScreenTest {
                     onMoveMessage = if (wireMove) ({ moved += it }) else null,
                     onCompose = { composed++ },
                     currentId = currentId,
+                    search = search,
+                    onSearchQuery = if (wireSearch) ({ query, folderId -> asked += query to folderId }) else null,
+                    covered = covered,
                 )
             }
         }
@@ -394,5 +409,77 @@ class GridlinkFolderMailScreenTest {
                 automated = true,
             ),
         )
+    }
+
+    // ---- search -----------------------------------------------------------------------------------
+
+    @Test
+    fun searchNotWired_isNotOffered() {
+        show()
+        rule.onNodeWithContentDescription("Search mail").assertDoesNotExist()
+    }
+
+    @Test
+    fun back_leavesTheSearchAlone_whileAnOpenMessageCoversIt_thenClosesIt() {
+        show(wireSearch = true, search = GridlinkSearchContent(query = "zz", folderId = SENT.id))
+        rule.onNodeWithContentDescription("Search mail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Search ${SENT.name}").performTextInput("zz")
+        rule.onNodeWithText("All mail").performClick()
+        rule.runOnIdle { covered = true }
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(false, back?.hasEnabledCallbacks()) }
+        rule.onNodeWithText("zz").assertExists()
+
+        rule.runOnIdle { covered = false }
+        rule.waitForIdle()
+        rule.runOnIdle { back?.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithText("zz").assertDoesNotExist()
+
+        // And the next one starts in the folder again, not where the last was left.
+        rule.onNodeWithContentDescription("Search mail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Search ${SENT.name}").assertExists()
+    }
+
+    @Test
+    fun search_looksInThisFolder_andTheSwitchWidensItToAllMail() {
+        val hit = MAIL.first()
+        show(
+            wireSearch = true,
+            search = GridlinkSearchContent(query = "zz", folderId = SENT.id, results = listOf(hit)),
+        )
+        rule.onNodeWithContentDescription("Search mail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Search ${SENT.name}").performTextInput("zz")
+        rule.waitForIdle()
+        assertEquals("zz" to SENT.id, asked.last())
+        rule.onNodeWithText("1 result").assertExists()
+        rule.onNode(hasText(hit.subject) and hasClickAction()).performClick()
+        assertEquals(listOf(hit), opened)
+
+        rule.onNodeWithText("All mail").performClick()
+        rule.waitForIdle()
+        assertEquals("zz" to null, asked.last())
+        // Sent's answer is not all mail's answer.
+        rule.onNodeWithText("1 result").assertDoesNotExist()
+
+        rule.onNodeWithContentDescription("Close search").performClick()
+        rule.waitForIdle()
+        assertEquals("", asked.last().first)
+        MAIL.forEach { rule.onNodeWithText(it.subject).assertExists() }
+    }
+
+    @Test
+    fun searchWithNoResultsHere_offersAllMail() {
+        show(wireSearch = true, search = GridlinkSearchContent(query = "zz", folderId = SENT.id))
+        rule.onNodeWithContentDescription("Search mail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Search ${SENT.name}").performTextInput("zz")
+        rule.waitForIdle()
+        rule.onNodeWithText("No results for “zz”").assertExists()
+        rule.onNodeWithText("Try fewer or different words, or search all mail.").assertExists()
+        rule.onNodeWithText("All mail").assertExists()
     }
 }

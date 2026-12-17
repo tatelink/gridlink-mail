@@ -901,7 +901,8 @@ fun GridlinkRoot(
      */
     onOpenMail: (String) -> Unit = {},
     /**
-     * What the search pill currently says, reported on every keystroke.
+     * What the search pill currently says, reported on every keystroke, with the one folder to look
+     * in or null for all mail.
      *
      * Whoever supplies [mail] answers by filling [GridlinkMailContent.search]; the pacing (trim,
      * debounce, cancellation) belongs entirely to that side. Defaults to a no-op because the
@@ -909,7 +910,7 @@ fun GridlinkRoot(
      * honest there and only there — the fixtures are the whole mailbox, so a local filter really
      * does search everything.
      */
-    onSearchQuery: (String) -> Unit = {},
+    onSearchQuery: (query: String, folderId: String?) -> Unit = { _, _ -> },
     /**
      * A conversation row's count pill was tapped: unfold that thread, or fold it back.
      *
@@ -2271,6 +2272,9 @@ fun GridlinkRoot(
                 if (!folderFromTree) destination = GridlinkDestination.INBOX
             }
 
+            // The list is out of sight: under the thread in one pane, under a maximized one in two.
+            val listCovered = detail != null && (!twoPane || maximized)
+
             if (twoPane) {
                 // A plain BackHandler, because there is nothing to scrub. The list is not underneath the
                 // thread here, it is beside it, so a drag that reveals the list by degrees would be
@@ -2823,6 +2827,7 @@ fun GridlinkRoot(
                             // Only in two panes. In one, the row that would be marked is underneath a
                             // full-screen thread, and it would be marked for the benefit of nobody.
                             currentId = if (twoPane) visibleOpenId else null,
+                            covered = listCovered,
                             onFiled = { ids ->
                                 // Only the message the pane is actually showing. Archiving four rows
                                 // none of which is open must leave the pane exactly where it was.
@@ -2884,6 +2889,8 @@ fun GridlinkRoot(
                             GridlinkFolderMailScreen(
                                 folder = openFolder,
                                 mail = folders?.open,
+                                search = mail?.search,
+                                onSearchQuery = onSearchQuery.takeIf { mail != null },
                                 destination = destination,
                                 // 🔴 Tapping Folders while INSIDE a mailbox goes up to the tree
                                 // rather than doing nothing. The pill is already lit for this tab,
@@ -2903,6 +2910,7 @@ fun GridlinkRoot(
                                 // Same rule as every other list: only in two panes, or the marked
                                 // row sits under a full-screen thread and just looks stuck.
                                 currentId = if (twoPane) visibleOpenId else null,
+                                covered = listCovered,
                                 // 🔴 Stays in the mailbox. This used to jump to the Inbox tab
                                 // because the folder was itself a detail panel and a thread could
                                 // not stack on top of one; the folder is the destination now, so
