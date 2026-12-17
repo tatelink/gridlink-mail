@@ -15,7 +15,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -84,7 +83,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -109,8 +107,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -175,6 +171,7 @@ import app.gridlink.ui.components.resolveAccountColors
 import app.gridlink.ui.connect.ConnectScreen
 import app.gridlink.ui.gridlink.GridlinkDetailFrame
 import app.gridlink.ui.gridlink.GridlinkPalettePicker
+import app.gridlink.ui.gridlink.GridlinkSlider
 import app.gridlink.ui.gridlink.toGridlinkPalette
 import app.gridlink.ui.navigateOnce
 import app.gridlink.ui.rememberLeaveOnce
@@ -713,7 +710,6 @@ private fun openUrl(context: android.content.Context, url: String): Boolean =
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isSuccess
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 private fun WidgetOpacityRow(viewModel: SettingsViewModel) {
     val context = LocalContext.current
     val saved by viewModel.widgetOpacity.collectAsStateWithLifecycle()
@@ -723,10 +719,7 @@ private fun WidgetOpacityRow(viewModel: SettingsViewModel) {
     val colors = GridlinkTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(stringResource(R.string.settings_widget_opacity_title, shown.roundToInt()))
-        // The app's own slider rather than Material's: a thin rounded track and a round accent
-        // knob, the shapes the rest of Gridlink uses. The stock one is a thick bar with a tall
-        // stick for a handle and a row of step dots, and it was the only control of its kind here.
-        Slider(
+        GridlinkSlider(
             value = shown,
             onValueChange = { dragging = it },
             onValueChangeFinished = {
@@ -735,36 +728,9 @@ private fun WidgetOpacityRow(viewModel: SettingsViewModel) {
             },
             valueRange = 0f..100f,
             steps = 19,
-            thumb = {
-                Box(
-                    Modifier
-                        .size(SLIDER_KNOB)
-                        .background(colors.accent, CircleShape)
-                        .border(GridlinkDimens.hairline, colors.surfaceBorder, CircleShape),
-                )
-            },
-            track = { state ->
-                val fraction = (state.value - state.valueRange.start) /
-                    (state.valueRange.endInclusive - state.valueRange.start)
-                Canvas(Modifier.fillMaxWidth().height(SLIDER_TRACK)) {
-                    val radius = CornerRadius(size.height / 2)
-                    drawRoundRect(color = colors.surfaceBorder, cornerRadius = radius)
-                    drawRoundRect(
-                        color = colors.accent,
-                        size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
-                        cornerRadius = radius,
-                    )
-                }
-            },
         )
     }
 }
-
-/** The widget slider's knob: the size of the switch's, so the two controls read as one family. */
-private val SLIDER_KNOB = 22.dp
-
-/** The widget slider's track: a line, not a bar. */
-private val SLIDER_TRACK = 4.dp
 
 @Composable
 private fun AppearanceScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
@@ -2053,6 +2019,8 @@ private fun AccountDetailScreen(
     var smtpPort by remember(accountId) { mutableStateOf(account.smtpPort.toString()) }
     var smtpSecurity by remember(accountId) { mutableStateOf(account.smtpSecurity) }
     var davServer by remember(accountId) { mutableStateOf(account.davServer) }
+    var davPassword by remember(accountId) { mutableStateOf("") }
+    var hasDavPassword by remember(accountId) { mutableStateOf(viewModel.hasDavPassword(accountId)) }
     val cacheCount by viewModel.cacheCount.collectAsStateWithLifecycle()
     val connTest by viewModel.connTest.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -2104,7 +2072,12 @@ private fun AccountDetailScreen(
                 davServer = davServer,
             )
         }
+        if (davPassword.isNotBlank()) {
+            viewModel.saveDavPassword(accountId, davPassword)
+            hasDavPassword = true
+        }
         password = ""
+        davPassword = ""
         saved = true
         dirty = false
         onAccountsChanged()
@@ -2399,6 +2372,39 @@ private fun AccountDetailScreen(
                     onValueChange = { davServer = it; markEdited() },
                     keyboardType = KeyboardType.Uri,
                 )
+                // Its own password, for providers that give every service a separate app password
+                // once two-factor sign-in is on (mailbox.org). Blank for everyone else.
+                Text(
+                    stringResource(
+                        if (hasDavPassword) {
+                            R.string.settings_dav_password_saved
+                        } else {
+                            R.string.settings_dav_password_help
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                SettingTextField(
+                    label = stringResource(R.string.settings_dav_password_label),
+                    value = davPassword,
+                    onValueChange = { davPassword = it; markEdited() },
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true,
+                )
+                if (hasDavPassword) {
+                    TextButton(
+                        onClick = {
+                            viewModel.saveDavPassword(accountId, "")
+                            hasDavPassword = false
+                            davPassword = ""
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.settings_dav_password_clear))
+                    }
+                }
             }
             SettingsSection(stringResource(R.string.settings_protocol_section)) {
                 Text(

@@ -100,6 +100,49 @@ class GridlinkEventFormScreenTest {
     }
 
     @Test
+    fun repeat_isPicked_thenGivenAnEnd_andGoesOutAsOneRule() {
+        show()
+        titleField().performTextInput("Bins")
+        rule.onNodeWithText("Ends", ignoreCase = true).assertDoesNotExist()
+        row("REPEAT", "Does not repeat").performClick()
+        rule.onNodeWithText("Every 2 weeks").performClick()
+        row("ENDS", "Never").performClick()
+        rule.onNodeWithText("After a number of times").performClick()
+        rule.onNodeWithContentDescription("One fewer time").performClick()
+        rule.onNodeWithText("Done").performClick()
+        save().performClick()
+        assertEquals("FREQ=WEEKLY;INTERVAL=2;COUNT=9", saved.single().rrule)
+    }
+
+    @Test
+    fun anEditThatDoesNotTouchTheRepeat_handsItsRuleBackAsWritten() {
+        val rrule = "FREQ=MONTHLY;BYDAY=3TH;UNTIL=20271231T000000Z"
+        show(initial = REPEATING.copy(rrule = rrule))
+        row("REPEAT", "Monthly on the third Thursday").assertExists()
+        save().performClick()
+        assertEquals(rrule, saved.single().rrule)
+        assertTrue(saved.single().repeating)
+    }
+
+    @Test
+    fun aCountedSeries_endsWhereItReallyDoes_whicheverDayWasOpened() {
+        // Four weeks in. Counted from the day on screen it would claim to run into October.
+        show(
+            initial = REPEATING.copy(
+                rrule = "FREQ=WEEKLY;COUNT=5",
+                seriesStart = REPEATING.date.minusWeeks(4),
+            ),
+        )
+        row("ENDS", "5 times, until Aug 20, 2026").assertExists()
+    }
+
+    @Test
+    fun aDayEditedOutOfItsSeries_isNotOfferedARepeat() {
+        show(initial = REPEATING.copy(rrule = null))
+        rule.onNodeWithText("REPEAT").assertDoesNotExist()
+    }
+
+    @Test
     fun newEvent_goesOutWithAnEmptyId_theShownDay_andTheDefaultHour() {
         show()
         titleField().performTextInput("  Dentist  ")
@@ -243,6 +286,17 @@ class GridlinkEventFormScreenTest {
     }
 
     private companion object {
+        val REPEATING = GridlinkEvent(
+            id = "e-repeat",
+            title = "Book club",
+            date = LocalDate.of(2026, 8, 20),
+            start = LocalTime.of(19, 0),
+            end = LocalTime.of(20, 0),
+            location = null,
+            domain = "gridlink.me",
+            repeating = true,
+        )
+
         val DAY: LocalDate = LocalDate.of(2026, 8, 20)
         const val HINT_TITLE = "An event needs a title."
         const val TITLE = 0

@@ -643,7 +643,7 @@ private fun GridlinkContactMessageRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.compactRow)
+            .height(GridlinkDimens.compactRow.gridlinkGrown())
             .clickable(onClick = onClick)
             .padding(horizontal = GridlinkSpacing.rowHorizontal),
         verticalAlignment = Alignment.CenterVertically,

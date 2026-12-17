@@ -564,10 +564,12 @@ class ICalendarWriteTest {
         assertFalse(out, "RRULE" in out)
     }
 
-    /** An all-day event takes the date branch, which carries no rule to write. */
-    @Test fun anAllDayEventDropsTheRule() {
-        val out = build(start = null, end = null, rrule = "FREQ=WEEKLY")
-        assertFalse(out, "RRULE" in out)
+    /** A yearly birthday is the commonest series there is. Only an end with a time of day is refused. */
+    @Test fun anAllDayEventKeepsTheRule_unlessItsEndNamesATime() {
+        val out = build(start = null, end = null, rrule = "FREQ=YEARLY;COUNT=5")
+        assertTrue(out, "RRULE:FREQ=YEARLY;COUNT=5" in out)
+        val timed = build(start = null, end = null, rrule = "FREQ=WEEKLY;UNTIL=20270101T000000Z")
+        assertFalse(timed, "RRULE" in timed)
     }
 
     @Test fun nothingTouchedReturnsTheTextUnchanged() {

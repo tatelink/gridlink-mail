@@ -2,7 +2,10 @@ package app.gridlink.ui.gridlink
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import app.gridlink.core.data.settings.ListDensity
 import app.gridlink.ui.components.LocalListDensity
 import app.gridlink.ui.components.LocalPreviewLines
@@ -47,12 +50,12 @@ fun gridlinkRowVertical(): Dp = when (LocalListDensity.current) {
 /** Height of a two-line message row at the current density. See the note above. */
 @Composable
 @ReadOnlyComposable
-fun gridlinkRowHeight(): Dp = GRIDLINK_ROW_CONTENT + gridlinkRowVertical() * 2
+fun gridlinkRowHeight(): Dp = GRIDLINK_ROW_CONTENT * gridlinkTextGrowth(ROW_TEXT) + gridlinkRowVertical() * 2
 
 /** Height of a three-line search result row at the current density. */
 @Composable
 @ReadOnlyComposable
-fun gridlinkSearchRowHeight(): Dp = gridlinkRowHeight() + GRIDLINK_SEARCH_LINE
+fun gridlinkSearchRowHeight(): Dp = gridlinkPreviewRowHeight(1)
 
 /**
  * How many lines of body preview the user asked for, 0 when they asked for none.
@@ -78,7 +81,31 @@ fun gridlinkPreviewLines(): Int = LocalPreviewLines.current.lines
  */
 @Composable
 @ReadOnlyComposable
-fun gridlinkPreviewRowHeight(lines: Int): Dp = gridlinkRowHeight() + GRIDLINK_SEARCH_LINE * lines
+fun gridlinkPreviewRowHeight(lines: Int): Dp =
+    gridlinkRowHeight() + GRIDLINK_SEARCH_LINE * gridlinkTextGrowth(PREVIEW_TEXT) * lines
+
+/**
+ * How much bigger than designed text of [size] is being drawn, never less than 1.
+ *
+ * 🔴 Every height in this file is in dp and every line of text is in sp, and the two only agree
+ * while the phone's font size is at its default. Above it the second line of every row was sliced
+ * off by a box that had not grown with it (GitHub #46). Asked per size because Android 14 and up
+ * enlarge small text more than large. Below the default the rows keep their designed height: it is
+ * also the touch target.
+ */
+@Composable
+@ReadOnlyComposable
+internal fun gridlinkTextGrowth(size: TextUnit = ROW_TEXT): Float =
+    with(LocalDensity.current) { (size.toDp().value / size.value).coerceAtLeast(1f) }
+
+/** A fixed row height from [GridlinkDimens], grown with the text it has to hold. */
+@Composable
+@ReadOnlyComposable
+internal fun Dp.gridlinkGrown(): Dp = this * gridlinkTextGrowth()
+
+/** The size of a row's two lines, and of the preview or search line under them. */
+private val ROW_TEXT = 15.sp
+private val PREVIEW_TEXT = 12.sp
 
 /**
  * What two lines of row text measure between them.

@@ -10,7 +10,7 @@
     <ID>CyclomaticComplexMethod:ImapClient.kt$internal fun roleOf(name: String, attrs: List&lt;String&gt;): String?</ID>
     <ID>CyclomaticComplexMethod:ImapParser.kt$ImapParser$private fun readLiteral(): String</ID>
     <ID>CyclomaticComplexMethod:MimeParser.kt$MimeParser$fun detectCrypto(raw: String): CryptoEnvelope?</ID>
-    <ID>CyclomaticComplexMethod:MimeParser.kt$MimeParser$private fun walk( part: String, prefix: String, attachments: MutableList&lt;MimeAttachment&gt;, depth: Int, ): Pair&lt;String?, String?&gt;</ID>
+    <ID>CyclomaticComplexMethod:MimeParser.kt$MimeParser$private fun walk( part: String, prefix: String, attachments: MutableList&lt;MimeAttachment&gt;, depth: Int, parent: String? = null, ): Pair&lt;String?, String?&gt;</ID>
     <ID>CyclomaticComplexMethod:SmtpClient.kt$SmtpClient$suspend fun send(config: MailServerConfig, message: OutgoingMessage)</ID>
     <ID>EmptyElseBlock:ImapParser.kt$ImapParser$if (peek() == '\n'.code) read()</ID>
     <ID>Filename:ImapIdle.kt$app.gridlink.core.imap.ImapIdle.kt</ID>

@@ -112,6 +112,16 @@ data class CalendarOccurrence(
     val recurrenceDay: LocalDate? = null,
     /** Whether this occurrence belongs to a series, so an edit has to ask "this one or all". */
     val repeating: Boolean = false,
+    /**
+     * The series' own RRULE, or null for a one-off and for a day detached from its series: that
+     * day's VEVENT carries no rule, so there is nothing here for a form to show or change.
+     */
+    val rrule: String? = null,
+    /**
+     * The series' first day, in the viewer's zone, set exactly when [rrule] is. A rule that ends
+     * after so many times counts from here, never from the occurrence that happens to be open.
+     */
+    val seriesStart: LocalDate? = null,
     /** See [ParsedCalendarEvent.calendarUrl]. */
     val calendarUrl: String? = null,
 )
@@ -236,6 +246,12 @@ object ICalendarStream {
         val rule = if (event.recurrenceId != null) null else Recurrence.parse(event.rrule)
         val starts = Recurrence.expand(rule, event.start.toLocalDate(), search, excluded)
 
+        val firstDay = if (event.allDay) {
+            event.start.toLocalDate()
+        } else {
+            event.start.atZone(event.zone).withZoneSameInstant(displayZone).toLocalDate()
+        }
+
         val out = ArrayList<CalendarOccurrence>()
         for (day in starts) {
             if (event.allDay) {
@@ -247,7 +263,7 @@ object ICalendarStream {
                     val date = day.plusDays(offset)
                     // `day`, not `date`: every day of a span belongs to the instance that started
                     // on the first of them, and that is the one RECURRENCE-ID names.
-                    if (date in window) out += occurrence(event, date, null, null, day)
+                    if (date in window) out += occurrence(event, date, null, null, day, firstDay)
                 }
             } else {
                 val zonedStart = LocalDateTime.of(day, event.start.toLocalTime()).atZone(event.zone)
@@ -262,6 +278,7 @@ object ICalendarStream {
                     // reads as nonsense, so it is dropped rather than shown wrong.
                     end = localEnd?.takeIf { it.toLocalDate() == local.toLocalDate() }?.toLocalTime(),
                     generatedFor = day,
+                    firstDay = firstDay,
                 )
             }
         }
@@ -275,6 +292,7 @@ object ICalendarStream {
         end: LocalTime?,
         /** The day in the event's OWN zone that produced this instance. See [recurrenceDay]. */
         generatedFor: LocalDate,
+        firstDay: LocalDate,
     ) = CalendarOccurrence(
         uid = event.uid,
         date = date,
@@ -296,6 +314,8 @@ object ICalendarStream {
             else -> null
         },
         repeating = event.rrule != null || event.recurrenceId != null,
+        rrule = event.rrule.takeIf { event.recurrenceId == null },
+        seriesStart = firstDay.takeIf { event.rrule != null && event.recurrenceId == null },
         calendarUrl = event.calendarUrl,
     )
 

@@ -173,6 +173,7 @@ private fun GridlinkPickerDayCell(
         ) {
             Text(
                 text = date.dayOfMonth.toString(),
+                softWrap = false,
                 style = GridlinkType.metadata,
                 // The out-of-month days stay tappable and stay legible, just quieter. Greying them
                 // into unreadability is the standard mistake here: the 1st of next month is one of

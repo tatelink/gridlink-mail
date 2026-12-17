@@ -707,6 +707,11 @@ data class GridlinkMessage(
      */
     val bodyError: String? = null,
     /**
+     * True while the body is still on its way. Says out loud what an empty page could not: see
+     * [bodyError]. Never true for sample data, which fetches nothing.
+     */
+    val bodyLoading: Boolean = false,
+    /**
      * `cid:` → `data:` for the images the body references inline, so a signature logo or an embedded
      * screenshot draws without going near the network.
      *

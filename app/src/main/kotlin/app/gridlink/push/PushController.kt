@@ -6,6 +6,7 @@ import app.gridlink.container
 import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.settings.DeliveryMode
+import app.gridlink.core.jmap.EventSourceNotAdvertisedException
 
 /** How one account's new mail arrives. */
 enum class Transport { UNIFIED_PUSH, EVENT_SOURCE, IMAP_IDLE, PERIODIC }
@@ -107,6 +108,12 @@ object PushController {
     fun isWatched(accountId: String, currentId: String?, pushAllAccounts: Boolean): Boolean =
         pushAllAccounts || accountId == currentId
 
+    /**
+     * Whether a failed push connection is worth trying again. Everything is, except a server that
+     * says it has no push endpoint: that answer does not change every five seconds.
+     */
+    fun isWatchFailureRetryable(error: Throwable): Boolean = error !is EventSourceNotAdvertisedException
+
     /** The read-only status line for one account (hidden by UI when notifications are off). */
     fun statusFor(context: Context, accountId: String): PushStatus {
         val container = (context.applicationContext as Application).container
@@ -128,6 +135,9 @@ object PushController {
             // after a notifications toggle (#53).
             PushService.isConnected(accountId) -> PushStatus.Direct
             up.isPending(accountId) -> PushStatus.Connecting
+            // Above `isRunning`: a service kept alive by another login would otherwise leave a server
+            // with no push to offer reading "connecting" forever (GitHub #51).
+            PushService.isParked(accountId) -> PushStatus.Periodic
             // Watched by the running service (guaranteed here) but its connection isn't open yet:
             // bring-up after a toggle, or a dropped connection on its retry loop.
             PushService.isRunning -> PushStatus.Connecting

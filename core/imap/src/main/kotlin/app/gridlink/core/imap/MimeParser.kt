@@ -129,6 +129,7 @@ object MimeParser {
         prefix: String,
         attachments: MutableList<MimeAttachment>,
         depth: Int,
+        parent: String? = null,
     ): Pair<String?, String?> {
         val (headerText, body) = splitHeaders(part)
         val headers = parseHeaders(headerText)
@@ -148,7 +149,7 @@ object MimeParser {
             var text: String? = null
             splitMultipart(body, boundary).forEachIndexed { index, sub ->
                 val childPrefix = if (prefix.isEmpty()) "${index + 1}" else "$prefix.${index + 1}"
-                val (h, t) = walk(sub, childPrefix, attachments, depth + 1)
+                val (h, t) = walk(sub, childPrefix, attachments, depth + 1, parent = mime)
                 if (html == null) html = h
                 if (text == null) text = t
             }
@@ -163,7 +164,7 @@ object MimeParser {
         val isInlineImage = cid != null && mime.startsWith("image/")
         return when {
             isAttachment -> {
-                attachments.add(MimeAttachment(section, filename ?: "attachment", mime, body.length, cte, cid))
+                attachments.add(MimeAttachment(section, filename ?: unnamedFileName(mime), mime, body.length, cte, cid))
                 null to null
             }
             isInlineImage -> {
@@ -187,6 +188,10 @@ object MimeParser {
                 attachments.add(
                     MimeAttachment(section, filename ?: mime.substringAfter('/'), mime, body.length, cte),
                 )
+                null to null
+            }
+            isUnnamedFile(mime, parent) -> {
+                attachments.add(MimeAttachment(section, unnamedFileName(mime), mime, body.length, cte))
                 null to null
             }
             else -> null to null

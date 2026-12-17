@@ -2,7 +2,6 @@ package app.gridlink.core.data.calendar
 
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -174,9 +173,9 @@ class SeriesWriteBackTest {
             rrule = "FREQ=WEEKLY;BYDAY=MO,WE",
         )
 
-        val rules = patch.getValue("recurrenceRules").jsonArray
-        assertEquals(1, rules.size)
-        assertEquals("weekly", rules[0].jsonObject["frequency"]!!.jsonPrimitive.content)
+        // Singular: the live server refuses "recurrenceRules" as an invalid property.
+        assertEquals(setOf("recurrenceRule"), patch.keys)
+        assertEquals("weekly", patch.getValue("recurrenceRule").jsonObject["frequency"]!!.jsonPrimitive.content)
     }
 
     @Test fun jsPatch_recurrenceBlank_clearsTheRule() {
@@ -189,7 +188,7 @@ class SeriesWriteBackTest {
             zone = eastern,
             rrule = "",
         )
-        assertEquals(JsonNull, patch["recurrenceRules"])
+        assertEquals(JsonNull, patch["recurrenceRule"])
     }
 
     @Test fun jsPatch_recurrenceOnAnInstance_isIgnored() {
@@ -203,6 +202,70 @@ class SeriesWriteBackTest {
             instance = LocalDateTime.of(2026, 11, 3, 9, 0),
             rrule = "FREQ=WEEKLY",
         )
-        assertFalse(patch.keys.any { it.contains("recurrenceRules") })
+        assertFalse(patch.keys.any { it.contains("recurrenceRule") })
+    }
+
+    private val oneOff = listOf(
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN", "BEGIN:VEVENT", "UID:o1",
+        "DTSTAMP:20261001T120000Z", "DTSTART:20261026T130000Z", "DTEND:20261026T133000Z",
+        "SUMMARY:Standup", "END:VEVENT", "END:VCALENDAR",
+    ).joinToString("\r\n")
+
+    private fun repeatWeekly(raw: String, touched: Set<EventField>, start: LocalDateTime, end: LocalDateTime?) =
+        ICalendar.patchEvent(
+            raw, "o1", touched, "Standup", start, end, false, eastern, null, null, null, emptyList(),
+            rrule = "FREQ=WEEKLY;COUNT=3",
+        )!!
+
+    @Test fun everyOccurrence_knowsTheDayItsSeriesBegan_inTheViewersZone() {
+        // 9pm in New York is already the next day in Berlin, for the first one and all the others.
+        val nine = LocalDateTime.of(2026, 10, 26, 21, 0)
+        val out = repeatWeekly(oneOff, setOf(EventField.TIME, EventField.RECURRENCE), nine, nine.plusMinutes(60))
+        val window = LocalDate.of(2026, 11, 1)..LocalDate.of(2026, 12, 31)
+        fun begins(viewer: ZoneId) = ICalendarStream.occurrences(ICalendarStream.parse(out, viewer), window, viewer)
+            .map { it.seriesStart }
+
+        assertEquals(List(2) { LocalDate.of(2026, 10, 26) }, begins(eastern))
+        assertEquals(List(2) { LocalDate.of(2026, 10, 27) }, begins(ZoneId.of("Europe/Berlin")))
+    }
+
+    @Test fun oneOffMadeWeekly_keepsItsClockTimeAcrossTheClockChange() {
+        // 26 October is EDT and 2 November EST. Left anchored to 13:00Z the second would be 8am.
+        val nine = LocalDateTime.of(2026, 10, 26, 9, 0)
+        val out = repeatWeekly(oneOff, setOf(EventField.RECURRENCE), nine, nine.plusMinutes(60))
+
+        assertTrue(out, out.contains("DTSTART;TZID=America/New_York:20261026T090000"))
+        assertTrue(
+            "the stored half hour, not the caller's hour",
+            out.contains("DTEND;TZID=America/New_York:20261026T093000"),
+        )
+        assertEquals(1, Regex("BEGIN:VTIMEZONE").findAll(out).count())
+        val days = ICalendarStream.occurrences(
+            ICalendarStream.parse(out, eastern),
+            LocalDate.of(2026, 10, 1)..LocalDate.of(2026, 12, 31),
+            eastern,
+        )
+        assertEquals(3, days.size)
+        assertEquals(setOf(nine.toLocalTime()), days.map { it.start }.toSet())
+        assertEquals("FREQ=WEEKLY;COUNT=3", days.first().rrule)
+    }
+
+    @Test fun oneOffMadeWeeklyAndMoved_usesTheNewTime() {
+        val ten = LocalDateTime.of(2026, 10, 26, 10, 0)
+        val out = repeatWeekly(oneOff, setOf(EventField.RECURRENCE, EventField.TIME), ten, null)
+
+        assertTrue(out, out.contains("DTSTART;TZID=America/New_York:20261026T100000"))
+        assertFalse(out.contains("DTEND"))
+        assertEquals(1, Regex("DTSTART;TZID").findAll(out).count())
+    }
+
+    @Test fun newAllDaySeries_keepsItsRuleUnlessUntilNamesATime() {
+        fun build(rule: String) = ICalendar.buildEvent(
+            uid = "d1", summary = "Bins", start = LocalDateTime.of(2026, 11, 2, 0, 0), end = null,
+            allDay = true, zone = eastern, location = null, description = null, nowMillis = 0L, rrule = rule,
+        )
+        assertTrue(build("FREQ=WEEKLY;COUNT=4").contains("RRULE:FREQ=WEEKLY;COUNT=4"))
+        assertTrue(build("FREQ=DAILY;UNTIL=20261110").contains("RRULE:"))
+        assertFalse(build("FREQ=DAILY;UNTIL=20261110T045959Z").contains("RRULE:"))
     }
 }

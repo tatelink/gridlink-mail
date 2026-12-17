@@ -1658,4 +1658,33 @@
     <string name="gl_list_section_earlier">Wcześniej</string>
     <string name="gl_list_to_more">Do %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(brak odbiorcy)</string>
+    <string name="gl_cal_repeat">Powtarzanie</string>
+    <string name="gl_cal_repeat_never">Nie powtarza się</string>
+    <string name="gl_cal_repeat_weekdays">Od poniedziałku do piątku</string>
+    <string name="gl_cal_repeat_other">Niestandardowe</string>
+    <string name="gl_cal_repeat_ends_never">Nigdy</string>
+    <string name="gl_cal_repeat_ends_after">Po określonej liczbie razy</string>
+    <string name="gl_cal_repeat_fewer">O jeden raz mniej</string>
+    <string name="gl_cal_repeat_more">O jeden raz więcej</string>
+    <string name="gl_thread_body_loading">Wczytywanie wiadomości…</string>
+    <string name="gl_thread_body_empty">Ta wiadomość nie zawiera tekstu.</string>
+    <string name="gl_thread_attachments_hide">Ukryj załączniki</string>
+    <string name="gl_thread_attachments_show">Pokaż załączniki</string>
+    <string name="gl_vm_undo_delete_failed">Nie udało się przywrócić niektórych wiadomości. Nadal są w koszu.</string>
+    <string name="settings_dav_password_label">Hasło do kalendarza i kontaktów</string>
+    <string name="settings_dav_password_help">Potrzebne tylko wtedy, gdy dostawca wymaga osobnego hasła do kalendarza i kontaktów, na przykład mailbox.org z logowaniem dwuskładnikowym. Pozostaw puste, aby użyć hasła do poczty.</string>
+    <string name="settings_dav_password_saved">Osobne hasło jest zapisane. Wpisz nowe, aby je zastąpić.</string>
+    <string name="settings_dav_password_clear">Użyj hasła do poczty</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d załącznik</item>
+        <item quantity="few">%1$d załączniki</item>
+        <item quantity="many">%1$d załączników</item>
+        <item quantity="other">%1$d załącznika</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Przeniesiono do kosza</item>
+        <item quantity="few">Przeniesiono do kosza %1$d wiadomości</item>
+        <item quantity="many">Przeniesiono do kosza %1$d wiadomości</item>
+        <item quantity="other">Przeniesiono do kosza %1$d wiadomości</item>
+    </plurals>
 </resources>

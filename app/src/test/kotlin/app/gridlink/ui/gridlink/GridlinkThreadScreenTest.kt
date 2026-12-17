@@ -474,4 +474,43 @@ class GridlinkThreadScreenTest {
         rule.onNodeWithText("Dalton Energy asked to be told when you read this.").assertExists()
         rule.onAllNodesWithText("Send receipt").assertCountEquals(0)
     }
+
+    private fun files(n: Int) = (1..n).map { GridlinkAttachment(id = "$it", name = "file$it.pdf", size = "1 KB") }
+
+    @Test
+    fun manyAttachments_foldIntoOneLine_untilTapped() {
+        show(message(attachments = files(6)))
+        rule.onNodeWithText("file1.pdf").assertDoesNotExist()
+        rule.onNodeWithText("6 attachments").performClick()
+        rule.onNodeWithText("file1.pdf").assertExists()
+        rule.onNodeWithText("6 attachments").performClick()
+        rule.onNodeWithText("file1.pdf").assertDoesNotExist()
+    }
+
+    @Test
+    fun twoAttachments_areDrawnAsTheyAre() {
+        show(message(attachments = files(2)))
+        rule.onNodeWithText("file2.pdf").assertExists()
+        rule.onNodeWithText("2 attachments").assertDoesNotExist()
+    }
+
+    @Test
+    fun anEmptyMessage_saysSo_unlessItIsStillLoadingOrIsOnlyFiles() {
+        show(message(body = ""))
+        rule.onNodeWithText("This message has no text.").assertExists()
+    }
+
+    @Test
+    fun aBodyOnItsWay_isNamedAsLoading_notAsEmpty() {
+        show(message(body = "").copy(bodyLoading = true))
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithText("Loading message\u2026").assertExists()
+        rule.onNodeWithText("This message has no text.").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMessageOfOnlyFiles_isNotCalledEmpty() {
+        show(message(body = "", attachments = files(1)))
+        rule.onNodeWithText("This message has no text.").assertDoesNotExist()
+    }
 }

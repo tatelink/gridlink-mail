@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
@@ -56,10 +57,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,7 +75,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.gridlink.R
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkMotion
@@ -741,7 +747,11 @@ private fun GridlinkPillItem(
             color = tint,
             textAlign = TextAlign.Center,
             maxLines = 1,
-            modifier = Modifier.padding(top = 2.dp),
+            // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
+            // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
+            autoSize = TextAutoSize.StepBased(PILL_LABEL_MIN, GridlinkType.toolbarLabel.fontSize, 0.5.sp),
+            softWrap = false,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp).padding(top = 2.dp),
         )
     }
 }
@@ -842,6 +852,9 @@ fun GridlinkComposeButton(
  */
 val GRIDLINK_PILL_HEIGHT = 64.dp
 
+/** The smallest a label in a bottom bar may shrink to before it is cut instead. */
+internal val PILL_LABEL_MIN = 8.sp
+
 // The Auto / Day / Night / OLED override pill used to live here, summoned by a long-press on the
 // screen title and dismissed on an idle timeout. It is gone: the control Tate asked for is a
 // segmented track inside the menu sheet (see GridlinkModeRow in GridlinkMenu.kt), and keeping a
@@ -851,3 +864,22 @@ val GRIDLINK_PILL_HEIGHT = 64.dp
 // GRIDLINK_PILL_CLEARANCE used to live here: the bottom padding a list needed so its last row could
 // scroll clear of a pill it passed behind. Nothing passes behind the pill any more, so there is
 // nothing to clear.
+
+/**
+ * A panel's hairline, drawn UNDER what is in the panel instead of over it.
+ *
+ * 🔴 [androidx.compose.foundation.border] paints last, so it laid a line of white glass over the
+ * sender colour bar, and the bar looked as if it started a pixel inside the edge it is meant to sit
+ * on (GitHub #44). Under the content the line still draws the panel everywhere the content does not
+ * reach the edge, which is nearly all of it.
+ */
+internal fun Modifier.gridlinkPanelEdge(color: Color, radius: Dp): Modifier = drawBehind {
+    val line = GridlinkDimens.hairline.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(line / 2f, line / 2f),
+        size = Size(size.width - line, size.height - line),
+        cornerRadius = CornerRadius(radius.toPx() - line / 2f),
+        style = Stroke(width = line),
+    )
+}

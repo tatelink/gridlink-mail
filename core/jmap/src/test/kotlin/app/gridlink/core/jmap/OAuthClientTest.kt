@@ -3,6 +3,7 @@ package app.gridlink.core.jmap
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -72,6 +73,17 @@ class OAuthClientTest {
         val denied = client.pollDeviceToken(metadata(), "DC", "gridlink")
         assertTrue(denied is DeviceTokenResult.Failed)
         assertEquals("access_denied", (denied as DeviceTokenResult.Failed).error)
+    }
+
+    @Test fun pollDeviceToken_aLostOrFailedPollIsAskedAgain() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        assertEquals(DeviceTokenResult.Pending, client.pollDeviceToken(metadata(), "DC", "gridlink"))
+    }
+
+    @Test fun pollDeviceToken_aServerHiccupIsAskedAgain() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503).setBody("<html>busy</html>"))
+        assertEquals(DeviceTokenResult.Pending, client.pollDeviceToken(metadata(), "DC", "gridlink"))
     }
 
     @Test fun parseError_extractsErrorDescriptionAndAadsts() {

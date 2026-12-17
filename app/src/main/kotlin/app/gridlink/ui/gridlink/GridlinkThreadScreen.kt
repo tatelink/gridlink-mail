@@ -8,19 +8,24 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.outlined.Forward
@@ -64,7 +69,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -81,6 +88,7 @@ import app.gridlink.ui.theme.GridlinkType
 import app.gridlink.ui.theme.gridlinkSenderBarColor
 import app.gridlink.ui.theme.isLightSurface
 import app.gridlink.util.MailDates
+import kotlinx.coroutines.delay
 import java.time.format.DateTimeFormatter
 
 /**
@@ -252,7 +260,13 @@ fun GridlinkThreadScreen(
     val bodyEndPadPx = with(density) { GridlinkSpacing.s8.roundToPx() }
     val bodyProbePx = with(density) { BODY_PROBE_HEIGHT.roundToPx() }
     val probingBody = !maximized && bodyFit.probing
-    val fitBodyPx = bodyFit.fitPx?.takeIf { !maximized && bodyRoomPx > 0 && it + bodyEndPadPx < bodyRoomPx }
+    val hasOther = invite != null || message.attachments.isNotEmpty()
+    // 🔴 Not while the body is a notice. An empty page measures next to nothing, and a card cut to
+    // that height cut off the very line saying it was loading or empty.
+    val noticeInBody = message.body.isBlank() && (message.bodyLoading || !hasOther)
+    val fitBodyPx = bodyFit.fitPx?.takeIf {
+        !maximized && !noticeInBody && bodyRoomPx > 0 && it + bodyEndPadPx < bodyRoomPx
+    }
     // 🔴 Unsubscribe is the one action here that talks to someone else. Every other button
     // rearranges mail that is already on the device, and this one tells a sender you exist and are
     // reading. It gets asked first, wherever it was tapped from.
@@ -520,6 +534,12 @@ fun GridlinkThreadScreen(
                                     .gridlinkEdgeFade(fadeTop = false)
                         },
                     )
+                    // Over the renderer rather than instead of it, so the WebView keeps its place.
+                    GridlinkBodyStatus(
+                        message = message,
+                        hasOther = hasOther,
+                        modifier = Modifier.align(Alignment.TopStart),
+                    )
                 }
             }
 
@@ -527,8 +547,11 @@ fun GridlinkThreadScreen(
                 // Pinned under the body rather than following it. It used to sit at the end of the
                 // prose, which was fine when the whole screen scrolled as one; with the body
                 // scrolling inside itself, an attachment placed after it would be unreachable.
-                // A Column, one chip per file: the body above has the weight, so a long list costs
-                // reading room rather than pushing the action bar off screen.
+                // Two files are drawn as they are. From three up they fold into one line, because the
+                // body above only gets what is left: a message with ten files had no room for its
+                // own text (support, 2026-12-14). Unfolded, the list scrolls inside a fixed height.
+                val folds = message.attachments.size > ATTACHMENTS_UNFOLDED
+                var unfolded by remember(message.id) { mutableStateOf(false) }
                 Column(
                     modifier = Modifier.padding(
                         start = GridlinkSpacing.s20,
@@ -538,12 +561,32 @@ fun GridlinkThreadScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
                 ) {
-                    message.attachments.forEach { attachment ->
-                        GridlinkAttachmentChip(
-                            attachment = attachment,
-                            onOpen = onOpenAttachment?.let { open -> { open(attachment) } },
-                            onSave = onSaveAttachment?.let { save -> { save(attachment) } },
+                    if (folds) {
+                        GridlinkAttachmentFold(
+                            count = message.attachments.size,
+                            unfolded = unfolded,
+                            onToggle = { unfolded = !unfolded },
                         )
+                    }
+                    if (!folds || unfolded) {
+                        Column(
+                            modifier = if (folds) {
+                                Modifier
+                                    .heightIn(max = ATTACHMENTS_MAX_HEIGHT)
+                                    .verticalScroll(rememberScrollState())
+                            } else {
+                                Modifier
+                            },
+                            verticalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+                        ) {
+                            message.attachments.forEach { attachment ->
+                                GridlinkAttachmentChip(
+                                    attachment = attachment,
+                                    onOpen = onOpenAttachment?.let { open -> { open(attachment) } },
+                                    onSave = onSaveAttachment?.let { save -> { save(attachment) } },
+                                )
+                            }
+                        }
                     }
                     attachmentStatus?.let { line ->
                         Text(
@@ -665,6 +708,91 @@ fun GridlinkThreadScreen(
         }
     }
 }
+
+/** How many files are drawn without folding them away. */
+private const val ATTACHMENTS_UNFOLDED = 2
+
+/** How tall the unfolded file list may grow before it scrolls: a little over four files. */
+private val ATTACHMENTS_MAX_HEIGHT = 220.dp
+
+/** "7 attachments", standing in for the seven until it is tapped. Dressed as their chip. */
+@Composable
+private fun GridlinkAttachmentFold(count: Int, unfolded: Boolean, onToggle: () -> Unit) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(GridlinkRadii.pill)
+    val turn by animateFloatAsState(
+        // The list opens above the action bar and below this line, so shut points down.
+        targetValue = if (unfolded) 180f else 0f,
+        animationSpec = GridlinkMotion.standard(),
+        label = "attachmentChevron",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceRaised, shape)
+            .border(GridlinkDimens.hairline, colors.surfaceBorder, shape)
+            .clickable(
+                onClickLabel = stringResource(
+                    if (unfolded) R.string.gl_thread_attachments_hide else R.string.gl_thread_attachments_show,
+                ),
+                onClick = onToggle,
+            )
+            .padding(horizontal = GridlinkSpacing.s16, vertical = GridlinkSpacing.s12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.AttachFile,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = pluralStringResource(R.plurals.gl_thread_attachments, count, count),
+            style = GridlinkType.chip,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f).padding(start = GridlinkSpacing.s8),
+        )
+        Icon(
+            imageVector = Icons.Filled.ExpandMore,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(20.dp).rotate(turn),
+        )
+    }
+}
+
+/**
+ * What an empty body means, when it means something: still coming, or arrived with nothing in it.
+ *
+ * 🔴 Both used to be a blank page under a healthy header, which is what a broken app looks like
+ * (support, 2026-12-12). [hasOther] keeps the second line off mail that is only a file or an
+ * invitation, where the empty body is not news. The wait is named only once it is long enough to
+ * notice, so a message already on the phone does not flash a word on its way in.
+ */
+@Composable
+private fun GridlinkBodyStatus(message: GridlinkMessage, hasOther: Boolean, modifier: Modifier = Modifier) {
+    if (message.body.isNotBlank()) return
+    var waited by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) {
+        delay(BODY_LOADING_NOTICE_MS)
+        waited = true
+    }
+    val said = when {
+        message.bodyLoading -> R.string.gl_thread_body_loading.takeIf { waited }
+        hasOther -> null
+        else -> R.string.gl_thread_body_empty
+    } ?: return
+    Text(
+        text = stringResource(said),
+        style = GridlinkType.body,
+        color = GridlinkTheme.colors.textSecondary,
+        modifier = modifier.padding(horizontal = GridlinkSpacing.s20, vertical = GridlinkSpacing.s16),
+    )
+}
+
+/** How long a body may take before the page says it is loading. */
+private const val BODY_LOADING_NOTICE_MS = 400L
 
 /**
  * Who sent it and when, on one line, with the raw address and the to-line a tap away.
@@ -848,7 +976,10 @@ private fun GridlinkImagesBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = GridlinkTheme.colors
-    Row(
+    val show = stringResource(R.string.gl_thread_images_show)
+    val always = stringResource(R.string.gl_thread_images_always)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.surfaceRaised)
@@ -858,28 +989,47 @@ private fun GridlinkImagesBanner(
                 top = GridlinkSpacing.s8,
                 bottom = GridlinkSpacing.s8,
             ),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.HideImage,
-            contentDescription = null,
-            tint = colors.textSecondary,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            // States the consequence, which is the entire reason the block exists. "Images blocked"
-            // alone reads as a limitation of the app; this reads as a thing it did on purpose.
-            text = stringResource(R.string.gl_thread_images_blocked, sender),
-            style = GridlinkType.metadata,
-            color = colors.textSecondary,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = GridlinkSpacing.s12),
-        )
-        GridlinkImagesBannerAction(label = stringResource(R.string.gl_thread_images_show), onClick = onShowOnce)
-        GridlinkImagesBannerAction(label = stringResource(R.string.gl_thread_images_always), onClick = onAlwaysAllow)
+        // 🔴 The two actions never shrink, so whatever they leave is all the sentence gets. With a
+        // large font in half a fold that was one syllable a line, all the way down the screen
+        // (GitHub #46). When there is no room for prose beside them, they go underneath it.
+        val actions = with(LocalDensity.current) {
+            listOf(show, always).sumOf { measurer.measure(it, GridlinkType.chip, maxLines = 1).size.width }.toDp()
+        } + GridlinkSpacing.s8 * 4
+        val stacked = maxWidth - actions - BANNER_ICON - GridlinkSpacing.s12 * 2 < BANNER_PROSE_MIN.gridlinkGrown()
+        val buttons: @Composable RowScope.() -> Unit = {
+            GridlinkImagesBannerAction(label = show, onClick = onShowOnce)
+            GridlinkImagesBannerAction(label = always, onClick = onAlwaysAllow)
+        }
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.HideImage,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(BANNER_ICON),
+                )
+                Text(
+                    // States the consequence, which is the entire reason the block exists. "Images blocked"
+                    // alone reads as a limitation of the app; this reads as a thing it did on purpose.
+                    text = stringResource(R.string.gl_thread_images_blocked, sender),
+                    style = GridlinkType.metadata,
+                    color = colors.textSecondary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = GridlinkSpacing.s12),
+                )
+                if (!stacked) buttons()
+            }
+            if (stacked) Row(modifier = Modifier.align(Alignment.End), content = buttons)
+        }
     }
 }
+
+private val BANNER_ICON = 18.dp
+
+/** The narrowest the banner's sentence may get before its actions move to a line of their own. */
+private val BANNER_PROSE_MIN = 120.dp
 
 /** One word in the banner, tappable. A text button, because two of them beside prose is enough. */
 @Composable

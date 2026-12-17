@@ -6,7 +6,6 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -283,7 +282,7 @@ fun GridlinkScaffold(
                             .padding(horizontal = GridlinkSpacing.chrome)
                             .clip(panelShape)
                             .background(colors.listSurface, panelShape)
-                            .border(GridlinkDimens.hairline, colors.surfaceBorder, panelShape),
+                            .gridlinkPanelEdge(colors.surfaceBorder, GridlinkRadii.card),
                         content = panel,
                     )
 
@@ -875,6 +874,12 @@ fun GridlinkRoot(
      * actions go nowhere, which is exactly what a sample should do.
      */
     onMailAction: (Set<String>, GridlinkMailAction) -> Unit = { _, _ -> },
+    /** Mail just deleted that can still be brought back, or null. Set once the server has moved it. */
+    undoDelete: GridlinkUndoDelete? = null,
+    /** Put the mail in [undoDelete] back where it was. */
+    onUndoDelete: () -> Unit = {},
+    /** The time to ask has run out; the mail stays in the Trash and the offer goes away. */
+    onUndoDeleteExpired: () -> Unit = {},
     /**
      * Fetch the body of the message just opened. Called on every open, including re-opens.
      *
@@ -1540,10 +1545,13 @@ fun GridlinkRoot(
      * wrong one is invisible: "moved Thursday's stand-up" and "moved all fifty-two" look the same
      * on the day. So Save raises [eventScopeAsk] and the write happens on the answer. Everything
      * else, which is every event with one occurrence, goes straight through.
+     *
+     * So does a changed repeat rule: a rule belongs to the whole series and there is no "only this
+     * day" version of it, so asking would be offering an answer that cannot be carried out.
      */
     fun updateEvent(edited: GridlinkEvent) {
         val before = editingEvent ?: return
-        if (before.repeating) {
+        if (before.repeating && edited.rrule == before.rrule) {
             saveError = null
             eventScopeAsk = edited
             return
@@ -1773,6 +1781,7 @@ fun GridlinkRoot(
                 // same blank page under a header that looks entirely healthy. See
                 // [GridlinkMessage.bodyError].
                 bodyError = fetched?.error,
+                bodyLoading = fetched == null,
                 inlineImages = fetched?.inlineImages.orEmpty(),
                 // Travels with the body for the same reason: the `List-Unsubscribe` header comes
                 // back on the single-message fetch, so it is null on a row and known once opened.
@@ -1942,10 +1951,22 @@ fun GridlinkRoot(
      * while the thread is still sliding off. The row's collapse therefore happens behind the thread
      * and is over by the time the list is uncovered, instead of a row visibly vanishing under the
      * user's eyes on a screen they just arrived back at.
+     *
+     * 🔴 Only the inbox list answers a [removeRequest], and only while it is on screen. A message
+     * opened from a folder used to post one to nobody: Delete in Archive did nothing at all, and
+     * the request sat there until the inbox was next opened and ran it then (GitHub #49). So
+     * anywhere else the write goes straight out, and the folder's own list drops the row when the
+     * mailbox says it has gone.
      */
     fun fileOpenThread(id: String, action: GridlinkMailAction, moveTo: String? = null) {
-        removeNonce += 1
-        removeRequest = GridlinkRemoveRequest(setOf(id), removeNonce, action, moveTo)
+        if (destination == GridlinkDestination.INBOX) {
+            removeNonce += 1
+            removeRequest = GridlinkRemoveRequest(setOf(id), removeNonce, action, moveTo)
+        } else if (moveTo != null) {
+            onMove(setOf(id), moveTo)
+        } else {
+            onMailAction(setOf(id), action)
+        }
         closeDetail()
     }
 
@@ -2812,6 +2833,7 @@ fun GridlinkRoot(
                             initiallyEmpty = initiallyEmpty,
                             loading = initiallyLoading,
                             removeRequest = removeRequest,
+                            onRemoveRequestApplied = { removeRequest = null },
                             // The same list the Folders tab draws, so the picker can never offer a
                             // mailbox the tree does not have or miss one it does. The tree only:
                             // passing [folders] whole would tie the inbox's recomposition to the
@@ -3378,6 +3400,17 @@ fun GridlinkRoot(
                 // cosmetic: undo, and the composer comes back OVER the bar, which is exactly right because
                 // the bar has served its purpose and is on its way out. If this were declared above
                 // `composing` the reopened composer would appear underneath the countdown it just cancelled.
+                // A send outranks a delete: one mail is about to leave, the other is in the Trash
+                // either way. The delete's clock starts when its bar does.
+                if (undoing == null) {
+                    undoDelete?.let { deleted ->
+                        GridlinkUndoBar(
+                            deleted = deleted,
+                            onUndo = onUndoDelete,
+                            onExpire = onUndoDeleteExpired,
+                        )
+                    }
+                }
                 undoing?.let { send ->
                     GridlinkUndoBar(
                         send = send,

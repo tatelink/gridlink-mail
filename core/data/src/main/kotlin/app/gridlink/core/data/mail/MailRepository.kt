@@ -87,6 +87,8 @@ import app.gridlink.core.jmap.model.PushSubscription
 import app.gridlink.core.jmap.model.Quota
 import app.gridlink.core.jmap.model.SearchQuery
 import app.gridlink.core.jmap.model.VacationResponse
+import app.gridlink.core.jmap.model.citedContentIds
+import app.gridlink.core.jmap.model.isBodyImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -2461,8 +2463,9 @@ class MailRepository(
 
     /** Attach a parsed [MimeBody] to a cached [Email] so the message view can render it. */
     private fun Email.withBody(body: MimeBody): Email {
+        val cited = citedContentIds(body.html?.takeIf { it.isNotBlank() })
         val attachments = body.attachments.map {
-            val isInlineImage = !it.cid.isNullOrBlank() && it.type.startsWith("image/")
+            val isInlineImage = isBodyImage(it.type, it.cid, cited)
             EmailBodyPart(
                 partId = it.section,
                 name = it.name,
@@ -2508,7 +2511,11 @@ class MailRepository(
             if (markRead) bgScope.launch { runCatching { setRead(credentials, emailId, true) } }
             return entry.body
         }
-        cachedMessage(credentials.id, emailId)?.let { cached ->
+        cachedMessage(credentials.id, emailId)?.let { saved ->
+            // 🔴 A saved copy with no text in it is asked for again rather than believed. One fetch
+            // that came back without its body used to be kept, and the message then opened blank
+            // under a healthy header every time, with nothing the reader could do about it.
+            val cached = if (saved.email.hasNoText()) refetchEmpty(credentials, emailId, saved) else saved
             // Mark read out of band — the body is already in hand, don't make the user wait.
             if (markRead) bgScope.launch { runCatching { setRead(credentials, emailId, true) } }
             // A prefetched body can hold ciphertext (crypto is only detected on open):
@@ -2527,6 +2534,27 @@ class MailRepository(
         val inline = fetchInlineImages(credentials, email, emailId)
         persistBody(credentials.id, emailId, email, inline)
         return MessageBody(email, inline)
+    }
+
+    /**
+     * Ask the server again for a message whose saved copy has no text. A mail that is only files
+     * still opens from its saved copy when the server cannot be reached; one with nothing at all to
+     * show lets the failure out, so the reader says it could not be loaded.
+     */
+    private suspend fun refetchEmpty(
+        credentials: AccountCredentials,
+        emailId: String,
+        saved: MessageBody,
+    ): MessageBody = try {
+        val email = openEmail(credentials, emailId, markRead = false)
+        val inline = if (cryptoKindOf(email) == null) fetchInlineImages(credentials, email, emailId) else emptyMap()
+        if (!email.hasNoText() && cryptoKindOf(email) == null) persistBody(credentials.id, emailId, email, inline)
+        MessageBody(email, inline)
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        throw c
+    } catch (t: Exception) {
+        if (saved.email.fileAttachmentParts().isEmpty()) throw t
+        saved
     }
 
     /**
@@ -3565,6 +3593,26 @@ class MailRepository(
         val ctx = connect(credentials)
         val trash = ctx.rolesToMailboxId["trash"] ?: return BulkResult(emptySet(), emailIds.toSet())
         return jmapMoveAll(ctx, emailIds, trash)
+    }
+
+    /**
+     * [deleteAll], answering with what [restoreAll] needs to put the messages back.
+     *
+     * The folder each one was in is read before the move, because afterwards the cached row is gone.
+     * Only messages that really moved are in the answer: one already in the Trash, refused by the
+     * server, or with no known folder has nowhere to be put back to.
+     */
+    suspend fun deleteAllForUndo(credentials: AccountCredentials, emailIds: List<String>): List<RestoreTarget> {
+        val sources = if (credentials.protocol == MailProtocol.IMAP) {
+            emailIds.associateWith { ImapMailService.mailboxOf(it) }
+        } else {
+            emailDao.emailsByIds(credentials.id, emailIds).associate { it.id to it.mailboxId }
+        }
+        val result = deleteAll(credentials, emailIds)
+        return result.succeeded.mapNotNull { id ->
+            val source = sources[id]?.takeIf { it != result.dest } ?: return@mapNotNull null
+            RestoreTarget(id, source, result.dest)
+        }
     }
 
     /** Permanently destroy a whole selection (one account) — the held-back bulk destroy

@@ -140,6 +140,8 @@ object GridlinkDavMapping {
             ?.let { PREFIX + it + (occurrence.recurrenceDay?.let { day -> "$DAY_MARK$day" } ?: "") }
             .orEmpty(),
         repeating = occurrence.repeating,
+        rrule = occurrence.rrule,
+        seriesStart = occurrence.seriesStart,
         calendarId = occurrence.calendarUrl,
         calendarTint = calendars.takeIf { it.size > 1 }
             ?.firstOrNull { it.id == occurrence.calendarUrl }

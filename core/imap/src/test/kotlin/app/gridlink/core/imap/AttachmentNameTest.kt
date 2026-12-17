@@ -100,7 +100,22 @@ class AttachmentNameTest {
     }
 
     /** No filename at all: the part is still listed, under the fallback label. */
-    @Test fun `a part with no filename keeps its fallback name`() {
-        assertEquals("attachment", nameOf("attachment"))
+    @Test fun `a part with no filename is named after its type`() {
+        assertEquals("attachment.pdf", nameOf("attachment"))
+        val docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        assertEquals("attachment.docx", nameOf("attachment", docx))
+        assertEquals("attachment", nameOf("attachment", "application/x-inconnu"))
+    }
+
+    @Test fun `a part with no filename is named after its bare type, its parameters aside`() {
+        assertEquals("attachment.pdf", nameOf("attachment", "application/pdf; charset=binary"))
+    }
+
+    @Test fun `a message, an invitation or a text with no filename keeps an extension`() {
+        assertEquals("attachment.eml", nameOf("attachment", "message/rfc822"))
+        assertEquals("attachment.ics", nameOf("attachment", "text/calendar; method=REQUEST"))
+        assertEquals("attachment.txt", nameOf("attachment", "text/plain; charset=utf-8"))
+        assertEquals("attachment.csv", nameOf("attachment", "text/csv"))
+        assertEquals("attachment.html", nameOf("attachment", "text/html"))
     }
 }

@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.xml.sax.SAXException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -141,7 +142,7 @@ data class DavManagedAttachment(
     val etag: String?,
 )
 
-class DavException(message: String, val code: Int? = null) : Exception(message)
+class DavException(message: String, val code: Int? = null, cause: Throwable? = null) : Exception(message, cause)
 
 /**
  * A CalDAV/CardDAV client: enough to discover a user's collections, keep a local mirror of them up
@@ -197,47 +198,80 @@ class DavClient internal constructor(
         credentials: DavCredentials,
         kind: DavKind,
     ): List<DavCollection> = withContext(Dispatchers.IO) {
-        val base = baseUrl(serverUrl)
+        val (homeUrl, principalUrl) = locateHome(baseUrl(serverUrl), credentials, kind)
+        val found = collections(homeUrl, credentials, kind)
+        if (kind != DavKind.CALENDAR || principalUrl == null) return@withContext found
+        val default = scheduleDefault(principalUrl, credentials) ?: return@withContext found
+        found.map { if (sameCollection(it.url, default)) it.copy(isDefault = true) else it }
+    }
+
+    /**
+     * The home collection, and the principal when the server named one, from the first of
+     * [startingPoints] that leads there.
+     *
+     * A starting point that has nothing for us moves on to the next. A refused password does not:
+     * the next address would refuse it too, and servers ban after a handful of those. When nothing
+     * answers, the FIRST failure is the one reported, since it is about the address the user knows.
+     */
+    private fun locateHome(base: HttpUrl, credentials: DavCredentials, kind: DavKind): Pair<HttpUrl, HttpUrl?> {
+        var firstFailure: DavException? = null
+        for (start in startingPoints(base, kind)) {
+            try {
+                return homeFrom(start, credentials, kind)
+            } catch (e: DavException) {
+                if (e.code == HTTP_UNAUTHORIZED) throw e
+                if (firstFailure == null) firstFailure = e
+            }
+        }
+        throw firstFailure ?: DavException("Bad server URL: $base")
+    }
+
+    /**
+     * Where discovery may begin, best first.
+     *
+     * 🔴 `/.well-known` alone is not enough (GitHub #50). RFC 6764 §6 has a client fall back to the
+     * root when the well-known path is not there, and plenty of small servers never set one up. A
+     * path the user typed comes before both: it is the only candidate somebody actually named.
+     */
+    private fun startingPoints(base: HttpUrl, kind: DavKind): List<HttpUrl> {
+        val root = base.resolve("/")
+        val typed = base.takeIf { it.encodedPath.trimEnd('/').isNotEmpty() }
+            ?.let { it.newBuilder().addPathSegment("").build() }
+        return listOfNotNull(typed, base.resolve(kind.wellKnown), root).distinct()
+    }
+
+    private fun homeFrom(start: HttpUrl, credentials: DavCredentials, kind: DavKind): Pair<HttpUrl, HttpUrl?> {
         // Each hop below can be answered by the previous one: a server is allowed to hand back the
         // home set straight from /.well-known. Each step therefore checks before asking again,
         // rather than walking the full chain on principle.
-        val start = base.resolve(kind.wellKnown) ?: throw DavException("Bad server URL: $serverUrl")
-
+        //
         // The well-known hop usually redirects, and the hrefs in the answer are paths on the
         // host that ANSWERED, not the host that was asked. Resolving them against `start` would
         // send the rest of discovery back to the pre-redirect host, so every resolve below
         // starts from the URL the previous response actually came from.
-        val (principalProps, answeredAt) = propfindTracked(
+        val (answer, answeredAt) = propfindTracked(
             url = start,
             credentials = credentials,
             depth = 0,
             props = listOf(PropKey.CURRENT_USER_PRINCIPAL, kind.homeSet),
         )
-        val principal = principalProps.responses.firstNotNullOfOrNull {
-            it.prop(PropKey.CURRENT_USER_PRINCIPAL)
+        val principal = answer.responses
+            .firstNotNullOfOrNull { it.prop(PropKey.CURRENT_USER_PRINCIPAL) }
+            ?.let { resolve(answeredAt, it) }
+        answer.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
+            ?.let { return resolve(answeredAt, it) to principal }
+
+        if (principal != null) {
+            val (principalAnswer, principalAt) = propfindTracked(
+                url = principal,
+                credentials = credentials,
+                depth = 0,
+                props = listOf(kind.homeSet),
+            )
+            principalAnswer.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
+                ?.let { return resolve(principalAt, it) to principal }
         }
-
-        val homeFromPrincipal = principalProps.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
-        var homeBase = answeredAt
-        val home = when {
-            homeFromPrincipal != null -> homeFromPrincipal
-            principal != null -> {
-                val (principalAnswer, principalAt) = propfindTracked(
-                    url = resolve(answeredAt, principal),
-                    credentials = credentials,
-                    depth = 0,
-                    props = listOf(kind.homeSet),
-                )
-                homeBase = principalAt
-                principalAnswer.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
-            }
-            else -> null
-        } ?: throw DavException("Server did not report a ${kind.name.lowercase()} home collection")
-
-        val found = collections(resolve(homeBase, home), credentials, kind)
-        if (kind != DavKind.CALENDAR || principal == null) return@withContext found
-        val default = scheduleDefault(resolve(answeredAt, principal), credentials) ?: return@withContext found
-        found.map { if (sameCollection(it.url, default)) it.copy(isDefault = true) else it }
+        throw DavException("Server did not report a ${kind.name.lowercase()} home collection")
     }
 
     /**
@@ -1071,8 +1105,13 @@ class DavClient internal constructor(
             if (declared > MultiStatus.MAX_BODY_BYTES) {
                 throw DavException("Response too large ($declared bytes)", response.code)
             }
-            MultiStatus.parse(LimitedInputStream(stream, MultiStatus.MAX_BODY_BYTES)) to
-                response.request.url
+            val parsed = try {
+                MultiStatus.parse(LimitedInputStream(stream, MultiStatus.MAX_BODY_BYTES))
+            } catch (e: SAXException) {
+                // A web page where DAV was expected: a login page, or the site's front page.
+                throw DavException("${response.request.url} did not answer with calendar data", response.code, e)
+            }
+            parsed to response.request.url
         }
 
     /**
@@ -1199,6 +1238,7 @@ class DavClient internal constructor(
         private val XML = "application/xml; charset=utf-8".toMediaType()
 
         /** An item the server does not have. [delete] treats it as the outcome it asked for. */
+        private const val HTTP_UNAUTHORIZED = 401
         private const val HTTP_NOT_FOUND = 404
 
         /** A per-property answer, which PROPPATCH gives even when it refused a property. */

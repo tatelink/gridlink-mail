@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -658,7 +659,12 @@ private val CALENDAR_STEPPER_SIZE = 36.dp
 /** Header step control. Deliberately not an M3 IconButton: those come with a 48dp ripple that does
  *  not fit beside a screen title, and the app has no other filled icon buttons to match. */
 @Composable
-internal fun GridlinkStepButton(forward: Boolean, onClick: () -> Unit) {
+internal fun GridlinkStepButton(
+    forward: Boolean,
+    onClick: () -> Unit,
+    /** What the arrow does, aloud. Null is the calendar's own "Next" and "Previous". */
+    label: String? = null,
+) {
     val colors = GridlinkTheme.colors
     Box(
         modifier = Modifier
@@ -673,7 +679,7 @@ internal fun GridlinkStepButton(forward: Boolean, onClick: () -> Unit) {
             } else {
                 Icons.AutoMirrored.Filled.KeyboardArrowLeft
             },
-            contentDescription = stringResource(
+            contentDescription = label ?: stringResource(
                 if (forward) R.string.gl_cal_next else R.string.gl_cal_previous,
             ),
             tint = colors.textSecondary,
@@ -1153,9 +1159,17 @@ private fun GridlinkDayCell(
 ) {
     val colors = GridlinkTheme.colors
     val mode = GridlinkTheme.look
+    val disc = dayNumberDisc()
     Column(
         modifier = modifier
-            .then(if (detailed) Modifier else Modifier.height(GridlinkDimens.calendarDayCell))
+            // Taller by what the disc grew, so the dots keep the room under it they were drawn with.
+            .then(
+                if (detailed) {
+                    Modifier
+                } else {
+                    Modifier.height(GridlinkDimens.calendarDayCell + disc - DAY_NUMBER_DISC)
+                },
+            )
             // Gap before clip, so a busy day's wash keeps a seam from its neighbour's instead of the
             // two fusing into one band; clip before clickable, so the ripple is cell-shaped rather
             // than a rectangle behind it.
@@ -1181,7 +1195,7 @@ private fun GridlinkDayCell(
         // stays plainly today with the selection sitting under it rather than covering it over.
         Box(
             modifier = Modifier
-                .size(DAY_NUMBER_DISC)
+                .size(disc)
                 .then(
                     when {
                         isToday -> Modifier.background(colors.accent, CircleShape)
@@ -1196,6 +1210,7 @@ private fun GridlinkDayCell(
         ) {
             Text(
                 text = date.dayOfMonth.toString(),
+                softWrap = false,
                 style = GridlinkType.metadata.copy(
                     fontFeatureSettings = "tnum",
                     fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
@@ -1318,6 +1333,18 @@ private val DETAILED_CELL_INSET = 3.dp
 private val DAY_NUMBER_DISC = 26.dp
 
 /**
+ * [DAY_NUMBER_DISC] at the phone's text size. Left at 26dp it was narrower than a two-digit number
+ * at the largest sizes, which wrapped, and the 10th to the 31st all read as their first digit.
+ * Capped at what a seventh of a phone's width can hold; the number still fits inside it there.
+ */
+@Composable
+@ReadOnlyComposable
+private fun dayNumberDisc(): Dp =
+    DAY_NUMBER_DISC * gridlinkTextGrowth(GridlinkType.metadata.fontSize).coerceAtMost(DAY_DISC_MAX_GROWTH)
+
+private const val DAY_DISC_MAX_GROWTH = 1.6f
+
+/**
  * The selected day's disc, as an accent alpha.
  *
  * 🔴 A wash and not a fill, because today is the fill. Making both solid would leave a selected today
@@ -1403,6 +1430,9 @@ private fun GridlinkTimeGrid(
         List(dayCount) { startDate.plusDays(it.toLong()) }
     }
     val hourHeight = GridlinkDimens.calendarHourHeight
+    val labelGrowth = gridlinkTextGrowth(GridlinkType.badge.fontSize)
+    val gutter = GridlinkDimens.calendarGutterWidth * labelGrowth
+    val labelOverhang = HOUR_LABEL_OVERHANG * labelGrowth
     val hours = GRID_END_HOUR - GRID_START_HOUR
     val page = rememberUpdatedState(onPage)
 
@@ -1422,7 +1452,7 @@ private fun GridlinkTimeGrid(
                 .fillMaxWidth()
                 .padding(top = GridlinkSpacing.s8, bottom = GridlinkSpacing.s4),
         ) {
-            Spacer(Modifier.width(GridlinkDimens.calendarGutterWidth))
+            Spacer(Modifier.width(gutter))
             days.forEach { day ->
                 val isToday = day == today
                 Column(
@@ -1438,7 +1468,7 @@ private fun GridlinkTimeGrid(
                     Box(
                         modifier = Modifier
                             .padding(top = 2.dp)
-                            .size(22.dp)
+                            .size(dayNumberDisc() - 4.dp)
                             .then(
                                 if (isToday) {
                                     Modifier.background(colors.accent, CircleShape)
@@ -1450,6 +1480,7 @@ private fun GridlinkTimeGrid(
                     ) {
                         Text(
                             text = day.dayOfMonth.toString(),
+                            softWrap = false,
                             style = GridlinkType.metadata.copy(
                                 fontFeatureSettings = "tnum",
                                 fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
@@ -1474,7 +1505,7 @@ private fun GridlinkTimeGrid(
                     .fillMaxWidth()
                     .padding(bottom = GridlinkSpacing.s4),
             ) {
-                Spacer(Modifier.width(GridlinkDimens.calendarGutterWidth))
+                Spacer(Modifier.width(gutter))
                 days.forEach { day ->
                     Box(Modifier.weight(1f).padding(horizontal = 1.dp)) {
                         book.eventsOn(day).firstOrNull { it.allDay }?.let { event ->
@@ -1511,13 +1542,13 @@ private fun GridlinkTimeGrid(
                     // line and "6 AM" arrives sliced in half at the resting scroll position — every
                     // time, since that is where the grid opens. Derived from the same constant as
                     // the offset below so the two cannot drift apart.
-                    .height(hourHeight * hours + HOUR_LABEL_OVERHANG)
-                    .padding(top = HOUR_LABEL_OVERHANG),
+                    .height(hourHeight * hours + labelOverhang)
+                    .padding(top = labelOverhang),
             ) {
                 // Hour labels. Offset up by half a line so the text sits ON its gridline rather
                 // than in the slot below it, which is what makes a label read as "3 PM starts here"
                 // instead of "this block is the 3 PM hour".
-                Column(Modifier.width(GridlinkDimens.calendarGutterWidth)) {
+                Column(Modifier.width(gutter)) {
                     repeat(hours) { index ->
                         Box(Modifier.height(hourHeight)) {
                             Text(
@@ -1528,7 +1559,7 @@ private fun GridlinkTimeGrid(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(end = GridlinkSpacing.s4)
-                                    .offset(y = -HOUR_LABEL_OVERHANG),
+                                    .offset(y = -labelOverhang),
                             )
                         }
                     }
@@ -2134,14 +2165,14 @@ private fun GridlinkAgendaRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.folderRowHeight)
+            .height(GridlinkDimens.folderRowHeight.gridlinkGrown())
             .clickable(onClick = onClick)
             .background(fill)
             .padding(horizontal = GridlinkSpacing.rowHorizontal),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            modifier = Modifier.width(62.dp),
+            modifier = Modifier.width(62.dp.gridlinkGrown()),
             horizontalAlignment = Alignment.Start,
         ) {
             if (event.allDay) {

@@ -1615,4 +1615,31 @@
     <string name="gl_list_section_earlier">Precedenti</string>
     <string name="gl_list_to_more">A %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(nessun destinatario)</string>
+    <string name="gl_cal_repeat">Ripeti</string>
+    <string name="gl_cal_repeat_never">Non si ripete</string>
+    <string name="gl_cal_repeat_weekdays">Dal lunedì al venerdì</string>
+    <string name="gl_cal_repeat_other">Personalizzato</string>
+    <string name="gl_cal_repeat_ends_never">Mai</string>
+    <string name="gl_cal_repeat_ends_after">Dopo un numero di volte</string>
+    <string name="gl_cal_repeat_fewer">Una volta in meno</string>
+    <string name="gl_cal_repeat_more">Una volta in più</string>
+    <string name="gl_thread_body_loading">Caricamento del messaggio…</string>
+    <string name="gl_thread_body_empty">Questo messaggio non contiene testo.</string>
+    <string name="gl_thread_attachments_hide">Nascondi allegati</string>
+    <string name="gl_thread_attachments_show">Mostra allegati</string>
+    <string name="gl_vm_undo_delete_failed">Non è stato possibile recuperare alcuni messaggi. Sono ancora nel cestino.</string>
+    <string name="settings_dav_password_label">Password di calendario e contatti</string>
+    <string name="settings_dav_password_help">Serve solo se il tuo provider richiede una password separata per calendario e contatti, ad esempio mailbox.org con la verifica in due passaggi. Lascia vuoto per usare la password della posta.</string>
+    <string name="settings_dav_password_saved">È salvata una password separata. Scrivine una nuova per sostituirla.</string>
+    <string name="settings_dav_password_clear">Usa la password della posta</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d allegato</item>
+        <item quantity="many">%1$d allegati</item>
+        <item quantity="other">%1$d allegati</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Spostato nel cestino</item>
+        <item quantity="many">%1$d messaggi spostati nel cestino</item>
+        <item quantity="other">%1$d messaggi spostati nel cestino</item>
+    </plurals>
 </resources>

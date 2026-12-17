@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -128,6 +129,54 @@ fun GridlinkUndoBar(
     onExpire: () -> Unit,
     modifier: Modifier = Modifier,
     frozenAt: Float? = null,
+) = GridlinkUndoBar(
+    nonce = send.nonce,
+    // 🔴 Present tense, and it is not a euphemism. §6c is explicit that the mail has not left, so
+    // "Sent" would be the app saying something untrue for ten seconds while offering to take it
+    // back, which is how you teach someone not to trust the word. "Sending" is what is happening.
+    title = stringResource(R.string.gl_list_undo_sending),
+    subline = gridlinkUndoRecipients(LocalResources.current, send.request.draft),
+    onUndo = onUndo,
+    onExpire = onExpire,
+    modifier = modifier,
+    frozenAt = frozenAt,
+)
+
+/**
+ * Mail that has just gone to the Trash, for as long as it can be asked back.
+ *
+ * Past tense where a send is present: the messages HAVE moved, and undo is a second move that
+ * brings them home. [nonce] is [GridlinkUndoSend.nonce]'s: deleting twice in a row restarts the clock.
+ */
+@Immutable
+data class GridlinkUndoDelete(val count: Int, val nonce: Int)
+
+/** The same bar over a delete. See [GridlinkUndoDelete]. */
+@Composable
+fun GridlinkUndoBar(
+    deleted: GridlinkUndoDelete,
+    onUndo: () -> Unit,
+    onExpire: () -> Unit,
+    modifier: Modifier = Modifier,
+) = GridlinkUndoBar(
+    nonce = deleted.nonce,
+    title = pluralStringResource(R.plurals.gl_list_undo_deleted, deleted.count, deleted.count),
+    subline = null,
+    onUndo = onUndo,
+    onExpire = onExpire,
+    modifier = modifier,
+    frozenAt = null,
+)
+
+@Composable
+private fun GridlinkUndoBar(
+    nonce: Int,
+    title: String,
+    subline: String?,
+    onUndo: () -> Unit,
+    onExpire: () -> Unit,
+    modifier: Modifier,
+    frozenAt: Float?,
 ) {
     val colors = GridlinkTheme.colors
     val reducedMotion = gridlinkReducedMotion()
@@ -135,16 +184,16 @@ fun GridlinkUndoBar(
     // 🔴 mutableFloatStateOf and not a plain State<Float>: this is written on every frame and boxing
     // a Float 600 times per undo window is the kind of allocation that shows up as jank on the one
     // device that matters.
-    val remaining = remember(send.nonce) { mutableFloatStateOf(frozenAt ?: 1f) }
+    val remaining = remember(nonce) { mutableFloatStateOf(frozenAt ?: 1f) }
 
     // Arrival and departure on one value, so rise and fade move together and there is no frame where
     // a fully opaque bar is still visibly sliding.
     //
     // Reduced motion zeroes both, which is the right answer: unlike the ring, these two really are
     // decoration, and instant is what §8's last line asks for.
-    val presence = remember(send.nonce) { Animatable(if (frozenAt != null) 1f else 0f) }
+    val presence = remember(nonce) { Animatable(if (frozenAt != null) 1f else 0f) }
 
-    LaunchedEffect(send.nonce, frozenAt) {
+    LaunchedEffect(nonce, frozenAt) {
         if (frozenAt != null) return@LaunchedEffect
         // 🔴 Arrival is launched into the same scope rather than given its own LaunchedEffect,
         // because the exit below has to happen after the clock runs out and before [onExpire]. Split
@@ -206,19 +255,14 @@ fun GridlinkUndoBar(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    // 🔴 Present tense, and it is not a euphemism. §6c is explicit that the mail has
-                    // not left, so "Sent" would be the app saying something untrue for ten seconds
-                    // while offering to take it back, which is how you teach someone not to trust
-                    // the word. "Sending" is what is happening.
-                    text = stringResource(R.string.gl_list_undo_sending),
+                    text = title,
                     style = GridlinkType.senderName,
                     color = colors.textPrimary,
                     maxLines = 1,
                 )
-                val to = gridlinkUndoRecipients(LocalResources.current, send.request.draft)
-                if (to != null) {
+                if (subline != null) {
                     Text(
-                        text = to,
+                        text = subline,
                         style = GridlinkType.metadata,
                         color = colors.textSecondary,
                         maxLines = 1,

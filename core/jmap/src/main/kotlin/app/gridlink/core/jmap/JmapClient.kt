@@ -2892,7 +2892,7 @@ class JmapClient internal constructor(
         onClosed: () -> Unit,
     ): Closeable {
         val template = session.eventSourceUrl
-            ?: throw JmapException("Server does not advertise an eventSourceUrl")
+            ?: throw EventSourceNotAdvertisedException()
         val url = template
             .replace("{types}", "Email,Mailbox")
             .replace("{closeafter}", "no")
