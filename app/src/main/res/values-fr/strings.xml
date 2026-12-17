@@ -1618,4 +1618,31 @@
     <string name="gl_list_section_earlier">Plus ancien</string>
     <string name="gl_list_to_more">À %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(aucun destinataire)</string>
+    <string name="gl_cal_repeat">Répéter</string>
+    <string name="gl_cal_repeat_never">Ne se répète pas</string>
+    <string name="gl_cal_repeat_weekdays">Du lundi au vendredi</string>
+    <string name="gl_cal_repeat_other">Personnalisé</string>
+    <string name="gl_cal_repeat_ends_never">Jamais</string>
+    <string name="gl_cal_repeat_ends_after">Après un certain nombre de fois</string>
+    <string name="gl_cal_repeat_fewer">Une fois de moins</string>
+    <string name="gl_cal_repeat_more">Une fois de plus</string>
+    <string name="gl_thread_body_loading">Chargement du message…</string>
+    <string name="gl_thread_body_empty">Ce message ne contient pas de texte.</string>
+    <string name="gl_thread_attachments_hide">Masquer les pièces jointes</string>
+    <string name="gl_thread_attachments_show">Afficher les pièces jointes</string>
+    <string name="gl_vm_undo_delete_failed">Certains messages n\'ont pas pu être restaurés. Ils sont toujours dans la corbeille.</string>
+    <string name="settings_dav_password_label">Mot de passe du calendrier et des contacts</string>
+    <string name="settings_dav_password_help">Nécessaire seulement si votre fournisseur demande un mot de passe distinct pour le calendrier et les contacts, par exemple mailbox.org avec la double authentification. Laissez vide pour utiliser le mot de passe de messagerie.</string>
+    <string name="settings_dav_password_saved">Un mot de passe distinct est enregistré. Saisissez-en un nouveau pour le remplacer.</string>
+    <string name="settings_dav_password_clear">Utiliser le mot de passe de messagerie</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d pièce jointe</item>
+        <item quantity="many">%1$d pièces jointes</item>
+        <item quantity="other">%1$d pièces jointes</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Déplacé vers la corbeille</item>
+        <item quantity="many">%1$d messages déplacés vers la corbeille</item>
+        <item quantity="other">%1$d messages déplacés vers la corbeille</item>
+    </plurals>
 </resources>

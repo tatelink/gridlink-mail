@@ -391,4 +391,196 @@ class MimeParserTest {
             headers,
         )
     }
+
+    private fun bareFiles(boundary: String): String =
+        "Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n" +
+            "--$boundary\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+            "<p>Voir la facture</p>\r\n" +
+            "--$boundary\r\n" +
+            "Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "JVBERi0xLjQK\r\n" +
+            "--$boundary\r\n" +
+            "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "iVBORw0KGgo=\r\n" +
+            "--$boundary--\r\n"
+
+    @Test
+    fun aFileWithNeitherNameNorDispositionIsAnAttachment() {
+        val body = MimeParser.parseBody(bareFiles("M"))
+        assertEquals("<p>Voir la facture</p>", body.html?.trim())
+        assertEquals(
+            listOf(
+                Triple("2", "attachment.pdf", "application/pdf"),
+                Triple("3", "attachment.png", "image/png"),
+            ),
+            body.attachments.map { Triple(it.section, it.name, it.type) },
+        )
+        assertEquals(listOf<String?>(null, null), body.attachments.map { it.cid })
+    }
+
+    @Test
+    fun aFileOfATypeWithNoKnownExtensionIsCalledAttachment() {
+        val raw = "Content-Type: multipart/mixed; boundary=\"M\"\r\n\r\n" +
+            "--M\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+            "<p>Voir</p>\r\n" +
+            "--M\r\n" +
+            "Content-Type: application/x-inconnu\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "AAAA\r\n" +
+            "--M\r\n" +
+            "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "AAAA\r\n" +
+            "--M\r\n" +
+            "Content-Type: image/jpeg\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "AAAA\r\n" +
+            "--M--\r\n"
+        assertEquals(
+            listOf("attachment", "attachment", "attachment.jpg"),
+            MimeParser.parseBody(raw).attachments.map { it.name },
+        )
+    }
+
+    @Test
+    fun aBareFileOfATypeWithParametersIsNamedAfterItsBareType() {
+        val raw = "Content-Type: multipart/mixed; boundary=\"M\"\r\n\r\n" +
+            "--M\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+            "<p>Voir</p>\r\n" +
+            "--M\r\n" +
+            "Content-Type: image/jpeg; x-unix-mode=0644\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+            "AAAA\r\n" +
+            "--M--\r\n"
+        assertEquals(listOf("attachment.jpg"), MimeParser.parseBody(raw).attachments.map { it.name })
+    }
+
+    @Test
+    fun aBareFileUnderASignatureIsAnAttachment() {
+        val raw = "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=\"S\"\r\n\r\n" +
+            "--S\r\n" +
+            bareFiles("M") +
+            "--S\r\n" +
+            "Content-Type: application/pgp-signature\r\n\r\n" +
+            "-----BEGIN PGP SIGNATURE-----\r\n-----END PGP SIGNATURE-----\r\n" +
+            "--S--\r\n"
+        assertEquals(
+            listOf(
+                "1.2" to "application/pdf",
+                "1.3" to "image/png",
+                "2" to "application/pgp-signature",
+            ),
+            MimeParser.parseBody(raw).attachments.map { it.section to it.type },
+        )
+    }
+
+    @Test
+    fun aBareFileInsideAnAttachedMessageIsAnAttachmentOnceItIsOpened() {
+        val raw = "Content-Type: multipart/mixed; boundary=\"O\"\r\n\r\n" +
+            "--O\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+            "Transfert\r\n" +
+            "--O\r\n" +
+            "Content-Type: message/rfc822\r\n\r\n" +
+            "Subject: Facture\r\n" +
+            bareFiles("M") +
+            "--O--\r\n"
+        assertEquals(
+            listOf("2" to "message/rfc822"),
+            MimeParser.parseBody(raw).attachments.map { it.section to it.type },
+        )
+        val (_, attached) = MimeParser.partAt(raw, "2")!!
+        assertEquals(
+            listOf("2" to "application/pdf", "3" to "image/png"),
+            MimeParser.parseBody(attached).attachments.map { it.section to it.type },
+        )
+    }
+
+    @Test
+    fun theCiphertextOfAnEncryptedMessageIsNotAnAttachment() {
+        val raw = "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"E\"\r\n\r\n" +
+            "--E\r\n" +
+            "Content-Type: application/pgp-encrypted\r\n\r\n" +
+            "Version: 1\r\n" +
+            "--E\r\n" +
+            "Content-Type: application/octet-stream\r\n\r\n" +
+            "-----BEGIN PGP MESSAGE-----\r\n-----END PGP MESSAGE-----\r\n" +
+            "--E--\r\n"
+        assertEquals(
+            listOf("1" to "application/pgp-encrypted"),
+            MimeParser.parseBody(raw).attachments.map { it.section to it.type },
+        )
+    }
+
+    @Test
+    fun aBareTextAReportPartOrAnSmimeEnvelopeIsNotAnAttachment() {
+        val raw = "Content-Type: multipart/report; boundary=\"R\"\r\n\r\n" +
+            "--R\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+            "Undelivered\r\n" +
+            "--R\r\n" +
+            "Content-Type: text/x-amp-html; charset=utf-8\r\n\r\n" +
+            "<amp/>\r\n" +
+            "--R\r\n" +
+            "Content-Type: message/delivery-status\r\n\r\n" +
+            "Status: 5.0.0\r\n" +
+            "--R--\r\n"
+        assertEquals(emptyList<MimeAttachment>(), MimeParser.parseBody(raw).attachments)
+        for (opaque in listOf("application/pkcs7-mime", "application/x-pkcs7-mime")) {
+            val envelope = "Content-Type: $opaque; smime-type=enveloped-data\r\n" +
+                "Content-Transfer-Encoding: base64\r\n\r\nMIAGCSqGSIb3DQEHA6CAMIACAQA=\r\n"
+            assertEquals(opaque, emptyList<MimeAttachment>(), MimeParser.parseBody(envelope).attachments)
+        }
+    }
+
+    @Test
+    fun aPartWhoseTypeLacksItsSubtypeIsNotAnAttachment() {
+        for (type in listOf("text", "application", "")) {
+            val raw = "Content-Type: multipart/mixed; boundary=\"T\"\r\n\r\n" +
+                "--T\r\n" +
+                "Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+                "Bonjour\r\n" +
+                "--T\r\n" +
+                "Content-Type: $type\r\n\r\n" +
+                "Sans sous-type\r\n" +
+                "--T--\r\n"
+            assertEquals("Content-Type: $type", emptyList<MimeAttachment>(), MimeParser.parseBody(raw).attachments)
+        }
+    }
+
+    @Test
+    fun aBareBase64FileUnderASignatureKeepsItsEncodingAndSize() {
+        val raw = "Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=\"S\"\r\n\r\n" +
+            "--S\r\n" +
+            bareFiles("M") +
+            "--S\r\n" +
+            "Content-Type: application/pgp-signature\r\n\r\n" +
+            "-----BEGIN PGP SIGNATURE-----\r\n-----END PGP SIGNATURE-----\r\n" +
+            "--S--\r\n"
+        val pdf = MimeParser.parseBody(raw).attachments.single { it.type == "application/pdf" }
+        assertEquals("base64", pdf.encoding)
+        assertEquals("JVBERi0xLjQK\r\n".length, pdf.size)
+        assertEquals("%PDF-1.4\n", String(Base64.getMimeDecoder().decode(MimeParser.partAt(raw, pdf.section)!!.second)))
+    }
+
+    @Test
+    fun theCiphertextOfAnEncryptedMessageNestedInAMailingListWrapperIsNotAnAttachment() {
+        val raw = "Content-Type: multipart/mixed; boundary=\"L\"\r\n\r\n" +
+            "--L\r\n" +
+            "Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"E\"\r\n\r\n" +
+            "--E\r\n" +
+            "Content-Type: application/pgp-encrypted\r\n\r\n" +
+            "Version: 1\r\n" +
+            "--E\r\n" +
+            "Content-Type: application/octet-stream\r\n\r\n" +
+            "-----BEGIN PGP MESSAGE-----\r\n-----END PGP MESSAGE-----\r\n" +
+            "--E--\r\n" +
+            "--L\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+            "Liste de diffusion : se desabonner\r\n" +
+            "--L--\r\n"
+        assertEquals(
+            listOf("1.1" to "application/pgp-encrypted"),
+            MimeParser.parseBody(raw).attachments.map { it.section to it.type },
+        )
+    }
 }

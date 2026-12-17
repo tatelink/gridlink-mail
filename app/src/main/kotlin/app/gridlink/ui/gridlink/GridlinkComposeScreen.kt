@@ -1591,7 +1591,7 @@ private fun GridlinkTypedRecipientRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.compactRow)
+            .height(GridlinkDimens.compactRow.gridlinkGrown())
             .clickable(onClick = onClick),
     ) {
         Box(
@@ -1973,7 +1973,7 @@ private fun GridlinkSuggestionRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.compactRow)
+            .height(GridlinkDimens.compactRow.gridlinkGrown())
             .clickable(onClick = onClick),
     ) {
         Box(
@@ -2372,7 +2372,7 @@ internal fun GridlinkTimePresetRow(
                 bottom = GridlinkSpacing.s8,
             )
             .fillMaxWidth()
-            .height(GridlinkDimens.compactRow)
+            .height(GridlinkDimens.compactRow.gridlinkGrown())
             .clip(shape)
             .background(colors.surface, shape)
             .border(GridlinkDimens.hairline, colors.surfaceBorder, shape)

@@ -1,5 +1,6 @@
 package app.gridlink.core.data.dav
 
+import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.AccountStore
 import app.gridlink.core.data.account.AuthType
 import app.gridlink.core.data.account.JMAP_CALENDAR_KEY
@@ -2114,7 +2115,8 @@ class DavRepository(
     private suspend fun access(accountId: String): Access {
         val credentials = accountStore.credentials(accountId)
             ?: return Access.Refused("No stored credential for this account")
-        if (credentials.authType != AuthType.BASIC || credentials.password.isBlank()) {
+        val password = credentials.davSignInPassword()
+        if (password.isBlank()) {
             // OAuth and token accounts put something that is not a password in the password slot, and
             // Basic auth with a refresh token is a failed login. On a server that bans a source IP
             // after repeated auth failures, retrying that on a schedule is how an account locks
@@ -2137,7 +2139,7 @@ class DavRepository(
         // loginName for the credential, username above for the SERVER: the domain to talk to comes
         // from the address, and a login need not have one at all.
         return Access.Ready(
-            DavCredentials(credentials.loginName, credentials.password),
+            DavCredentials(credentials.loginName, password),
             server,
             guessed = explicit.isBlank(),
         )
@@ -2369,3 +2371,12 @@ private fun fileSafeUid(uid: String?): String {
         trimmed.none { it == '/' || it == '\\' || it.isISOControl() }
     return if (usable) trimmed else UUID.randomUUID().toString()
 }
+
+/**
+ * The password calendars and contacts sign in with, or blank when the account has none to offer.
+ *
+ * Its own one first, when it has one: that is a real password whatever the mail side signs in with,
+ * so it opens DAV for a token account too. Otherwise the mail password, if mail has one.
+ */
+internal fun AccountCredentials.davSignInPassword(): String =
+    davPassword.ifBlank { password.takeIf { authType == AuthType.BASIC }.orEmpty() }

@@ -269,6 +269,7 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                 // The calendar the form chose. Null (one calendar, or nothing chosen) lets the
                 // repository pick the account's first shown calendar.
                 collectionUrl = event.calendarId,
+                rrule = event.rrule,
             )
             if (outcome.succeeded) {
                 Log.i(TAG, "created event ${outcome.href}")
@@ -342,6 +343,7 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                 if (edited.reminders.distinct().sorted() != before.reminders.distinct().sorted()) {
                     add(EventField.REMINDERS)
                 }
+                if (edited.rrule != before.rrule) add(EventField.RECURRENCE)
             }
             // The href the file lives at, and which day of a series was on screen. The ticket is
             // taken apart by the same object that assembled it; nothing here parses it by hand.
@@ -363,6 +365,7 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                     GridlinkEventEditScope.THIS_EVENT -> EventEditScope.THIS_EVENT
                     GridlinkEventEditScope.ALL_EVENTS -> EventEditScope.WHOLE_SERIES
                 },
+                rrule = edited.rrule,
             )
             if (!outcome.succeeded) {
                 Log.w(TAG, "update event failed: ${outcome.error}")

@@ -27,6 +27,7 @@ import app.gridlink.core.data.calendar.ICalendar
 import app.gridlink.core.data.calendar.ParsedEvent
 import app.gridlink.core.data.mail.InboxScope
 import app.gridlink.core.data.mail.MailFilter
+import app.gridlink.core.data.mail.MailRepository
 import app.gridlink.core.data.mail.MailSearchResult
 import app.gridlink.core.data.mail.Mdn
 import app.gridlink.core.data.mail.ScopedInboxRow
@@ -74,6 +75,7 @@ import app.gridlink.ui.gridlink.GridlinkSearchContent
 import app.gridlink.ui.gridlink.GridlinkSnoozedContent
 import app.gridlink.ui.gridlink.GridlinkSnoozedItem
 import app.gridlink.ui.gridlink.GridlinkSnoozedKey
+import app.gridlink.ui.gridlink.GridlinkUndoDelete
 import app.gridlink.ui.gridlink.GridlinkUnsubscribe
 import app.gridlink.ui.gridlink.gridlinkTypedRecipient
 import app.gridlink.ui.gridlink.gridlinkUnsubscribeOf
@@ -2580,7 +2582,71 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      */
     fun act(ids: Set<String>, action: GridlinkMailAction) {
         if (ids.isEmpty()) return
+        if (action == GridlinkMailAction.DELETE) return delete(routed(ids))
         routed(ids).forEach { (credentials, targets) -> act(credentials, targets, action) }
+    }
+
+    /** What the last delete moved, per account, until it is undone or the time to ask runs out. */
+    private var deleted: List<Pair<AccountCredentials, List<MailRepository.RestoreTarget>>> = emptyList()
+    private val undoDelete = MutableStateFlow<GridlinkUndoDelete?>(null)
+    private var deleteNonce = 0
+
+    /** The delete on offer to undo, or null. See [undoLastDelete]. */
+    val undoableDelete: StateFlow<GridlinkUndoDelete?> = undoDelete
+
+    /**
+     * Move a selection to the Trash and offer it back.
+     *
+     * One coroutine over every account, unlike the other actions, so a selection across two inboxes
+     * is one offer that brings the whole of it back. 🔴 Offered only once the server has moved the
+     * mail: before that there is nothing to undo, and a delete that failed must not look undoable.
+     */
+    private fun delete(groups: List<Pair<AccountCredentials, List<String>>>) {
+        viewModelScope.launch {
+            val moved = groups.mapNotNull { (credentials, targets) ->
+                try {
+                    val back = repo.deleteAllForUndo(credentials, targets)
+                    dismissNotifications(credentials, targets)
+                    if (back.isEmpty()) null else credentials to back
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w(TAG, "DELETE failed", t)
+                    null
+                }
+            }
+            if (moved.isEmpty()) return@launch
+            deleted = moved
+            deleteNonce += 1
+            undoDelete.value = GridlinkUndoDelete(moved.sumOf { it.second.size }, deleteNonce)
+        }
+    }
+
+    /** Bring the last delete back to the folders it came from, saying so if any of it would not come. */
+    fun undoLastDelete() {
+        val groups = deleted
+        forgetDelete()
+        viewModelScope.launch {
+            val stuck = groups.sumOf { (credentials, targets) ->
+                try {
+                    repo.restoreAll(credentials, targets).size
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w(TAG, "undo delete failed", t)
+                    targets.size
+                }
+            }
+            if (stuck > 0) {
+                Toast.makeText(getApplication(), text(R.string.gl_vm_undo_delete_failed), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Stop offering the last delete back. The mail stays in the Trash. */
+    fun forgetDelete() {
+        deleted = emptyList()
+        undoDelete.value = null
     }
 
     /** [act] for one account's share of a selection. See [routed]. */
@@ -2589,6 +2655,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             try {
                 when (action) {
                     GridlinkMailAction.ARCHIVE -> repo.archiveAll(credentials, targets)
+                    // Never from [act], which sends deletes to [delete] for the offer to undo.
                     GridlinkMailAction.DELETE -> repo.deleteAll(credentials, targets)
                     GridlinkMailAction.SPAM -> repo.reportSpamAll(credentials, targets)
                     GridlinkMailAction.MARK_READ -> repo.setReadAll(credentials, targets, seen = true)
@@ -2966,11 +3033,75 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
  * JavaScript-free WebView is what makes it safe to keep them.
  */
 internal fun readableBody(email: Email): GridlinkBody {
-    email.htmlContent()?.takeIf { it.isNotBlank() }?.let { return GridlinkBody(it, plainText = false) }
-    email.textContent()?.takeIf { it.isNotBlank() }?.let { return GridlinkBody(it, plainText = true) }
+    val html = email.htmlContent()?.takeIf { it.isNotBlank() }
+    val text = email.textContent()?.takeIf {
+        it.isNotBlank() && email.textBody.firstOrNull()?.type?.equals("text/html", ignoreCase = true) != true
+    }
+    // An HTML part can be all scaffolding and no content. Drawn, it is a blank page, so the text the
+    // same message carries wins over it.
+    if (html != null && (text == null || htmlShowsSomething(html))) return GridlinkBody(html, plainText = false)
+    if (text != null) return GridlinkBody(text, plainText = true)
     // Neither part came back. The preview is a snippet the list already had, which is not a body,
     // but it beats an empty panel under a subject line.
     return GridlinkBody(email.preview.orEmpty(), plainText = true)
+}
+
+/** Elements whose text is never drawn, so whatever is inside them is not content. */
+private val UNSEEN_ELEMENTS = setOf("head", "style", "script", "title", "template")
+
+/** Entities that draw nothing, or only space: the padding newsletters hide behind their first line. */
+private val BLANK_ENTITIES = setOf(
+    "nbsp", "zwnj", "zwj", "shy", "ensp", "emsp", "thinsp",
+    "#160", "#xa0", "#8203", "#x200b", "#847", "#8199", "#65279",
+)
+
+/** Elements that draw something without holding any text. */
+private val DRAWN_ELEMENTS = setOf("img", "svg", "input")
+
+/** What the scan below answers with in place of a position once it has found something drawn. */
+private const val SHOWS = -1
+
+/**
+ * Whether drawing [html] would put anything on the page: a character outside the tags, or an image.
+ *
+ * Errs towards yes. A block hidden by its styling counts as something, because reading CSS is the
+ * renderer's job; the one thing this must not do is throw away a message that does have content.
+ */
+internal fun htmlShowsSomething(html: String): Boolean {
+    var at = 0
+    while (at in html.indices) {
+        val c = html[at]
+        at = when {
+            html.startsWith("<!--", at) -> html.pastNext("-->", at)
+            c == '<' -> pastTag(html, at)
+            c == '&' -> pastBlankEntity(html, at)
+            c.isWhitespace() || c == '\u00A0' || Character.getType(c) == Character.FORMAT.toInt() -> at + 1
+            else -> SHOWS
+        }
+    }
+    return at == SHOWS
+}
+
+/** Just past the next [mark], or the end of the text when there is none: an unclosed tag hides the rest. */
+private fun String.pastNext(mark: String, from: Int): Int =
+    indexOf(mark, from, ignoreCase = true).let { if (it < 0) length else it + mark.length }
+
+/** Past the tag at [at], and past everything inside it when that is never drawn. */
+private fun pastTag(html: String, at: Int): Int {
+    var end = at + 1
+    while (end < html.length && html[end].isLetterOrDigit()) end++
+    val name = html.substring(at + 1, end).lowercase()
+    return when (name) {
+        in DRAWN_ELEMENTS -> SHOWS
+        in UNSEEN_ELEMENTS -> html.pastNext(">", html.pastNext("</$name", at))
+        else -> html.pastNext(">", at)
+    }
+}
+
+/** Past the entity at [at] when it draws nothing. A lone ampersand is a character like any other. */
+private fun pastBlankEntity(html: String, at: Int): Int {
+    val blank = BLANK_ENTITIES.firstOrNull { html.startsWith("$it;", at + 1, ignoreCase = true) } ?: return SHOWS
+    return at + blank.length + 2
 }
 
 /** A body and the one fact about it the renderer cannot work out for itself. */

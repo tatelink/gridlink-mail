@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.gridlink.R
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkRadii
@@ -316,7 +318,7 @@ fun GridlinkDetailFrame(
                         .padding(horizontal = GridlinkSpacing.chrome)
                         .clip(panelShape)
                         .background(colors.listSurface, panelShape)
-                        .border(GridlinkDimens.hairline, colors.surfaceBorder, panelShape),
+                        .gridlinkPanelEdge(colors.surfaceBorder, GridlinkRadii.card),
                 ) {
                     // 🔴 One layout in both cases now. The pane used to draw its title inside the
                     // glass over a hairline, which meant the panel had two shapes and the reading
@@ -647,6 +649,10 @@ fun GridlinkDetailActionItem(
             style = GridlinkType.toolbarLabel,
             color = colors.textPrimary,
             maxLines = 1,
+            // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
+            // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
+            autoSize = TextAutoSize.StepBased(PILL_LABEL_MIN, GridlinkType.toolbarLabel.fontSize, 0.5.sp),
+            softWrap = false,
             // The Column centred it before; now that the Text owns the whole slot, it centres itself.
             textAlign = TextAlign.Center,
             // Ellipsis rather than a clip so if one ever does run out of room it says so, instead of

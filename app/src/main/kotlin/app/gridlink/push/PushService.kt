@@ -43,6 +43,13 @@ class PushService : Service() {
      */
     private val carriedBy = ConcurrentHashMap<String, String>()
 
+    /**
+     * Logins whose server has no EventSource to open: login id → the generation that found out. Left
+     * to the 30-minute poll until the next arm, rather than retried every [RECONNECT_DELAY_MS]
+     * (GitHub #51: a login and a session fetch every five seconds, all day, for nothing).
+     */
+    private val parked = ConcurrentHashMap<String, Int>()
+
     @Volatile
     private var generation = 0
 
@@ -99,9 +106,7 @@ class PushService : Service() {
     }
 
     private suspend fun reconnectAll(gen: Int, userInitiated: Boolean) {
-        connections.values.forEach { runCatching { it.close() } }
-        connections.clear()
-        carriedBy.clear()
+        resetArmState(connections, carriedBy, parked)
         val store = application.container.accountStore
         val up = application.container.unifiedPushManager
         val watched = if (store.pushAllAccounts()) store.allCredentials() else listOfNotNull(store.load())
@@ -175,17 +180,21 @@ class PushService : Service() {
                 watchedJmapAccountIds = watchedJmapIds,
             )
         }.onFailure {
+            if (gen == generation && !PushController.isWatchFailureRetryable(it)) {
+                park(loginId, gen)
+                return
+            }
             Log.e(TAG, "Push watch failed for login $loginId", it)
             // A refusal ends the arm instead of restarting it. Every account on this socket shares
             // the login's credential, so they are all refused together and all park together; the
             // next successful sign-in from the UI clears them.
             if (classifySignInFailure(it) == SignInFailure.REJECTED) {
                 val store = application.container.accountStore
-                val parked = group.count { account -> store.setAuthRejected(account.id, true) }
+                val refused = group.count { account -> store.setAuthRejected(account.id, true) }
                 // One notification for the login, not one per sub-account: the user has a single
                 // password to re-enter, and the sub-accounts are shares they never signed into.
                 // Only when something actually flipped, so a reconnect storm cannot repost it.
-                if (parked > 0) {
+                if (refused > 0) {
                     group.firstOrNull()?.let { first ->
                         Notifications.notifyAuthRejected(application, first.id, first.username)
                     }
@@ -193,6 +202,20 @@ class PushService : Service() {
                 return
             }
             scheduleReconnect(loginId, group, gen)
+        }
+    }
+
+    /**
+     * Stop asking [loginId]'s server for a push connection it does not offer. No handle goes into
+     * [connections], so [isConnected] stays false and [MailFetchWorker] keeps polling its inbox.
+     */
+    private fun park(loginId: String, gen: Int) {
+        parked[loginId] = gen
+        if (unparkIfRetired(parked, loginId, gen, generation)) return
+        Log.w(TAG, "Push parked for login $loginId: no eventSourceUrl, left to the periodic poll")
+        if (allLoginsParked(carriedBy, parked)) {
+            Log.i(TAG, "Push stopping: every login is parked, the periodic poll carries delivery")
+            stopSelf()
         }
     }
 
@@ -226,9 +249,7 @@ class PushService : Service() {
     override fun onDestroy() {
         instance = null
         isRunning = false
-        connections.values.forEach { runCatching { it.close() } }
-        connections.clear()
-        carriedBy.clear()
+        resetArmState(connections, carriedBy, parked)
         scope.cancel()
         super.onDestroy()
     }
@@ -270,6 +291,12 @@ class PushService : Service() {
             return isCarriedByOpenConnection(accountId, service.carriedBy, service.connections.keys)
         }
 
+        /** Whether the login carrying [accountId] has no push connection to offer (see [park]). */
+        fun isParked(accountId: String): Boolean {
+            val service = instance ?: return false
+            return isCarriedByParkedLogin(accountId, service.carriedBy, service.parked)
+        }
+
         /** [userInitiated] gates the silent baseline reseed; which accounts get it is
          *  [shouldResetBaseline]'s call, made per account as they are armed. */
         fun start(context: Context, userInitiated: Boolean) {
@@ -302,3 +329,35 @@ internal fun isCarriedByOpenConnection(
     carriedBy: Map<String, String>,
     openConnections: Set<String>,
 ): Boolean = (carriedBy[accountId] ?: accountId) in openConnections
+
+/** [isCarriedByOpenConnection]'s account-to-login hop, asked of the parked logins. */
+internal fun isCarriedByParkedLogin(
+    accountId: String,
+    carriedBy: Map<String, String>,
+    parked: Map<String, Int>,
+): Boolean = (carriedBy[accountId] ?: accountId) in parked
+
+/**
+ * Whether [gen] is retired by [current]. A retired one takes back the login's entry only while it is
+ * still the one [gen] wrote: the current generation may have parked the same login since.
+ */
+internal fun unparkIfRetired(parked: MutableMap<String, Int>, loginId: String, gen: Int, current: Int): Boolean {
+    if (gen == current) return false
+    if (parked[loginId] == gen) parked.remove(loginId)
+    return true
+}
+
+/** Forget everything the previous arm learned, so a re-arm asks every server afresh. */
+internal fun <T : Closeable> resetArmState(
+    connections: MutableMap<String, T>,
+    carriedBy: MutableMap<String, String>,
+    parked: MutableMap<String, Int>,
+) {
+    connections.values.forEach { runCatching { it.close() } }
+    connections.clear()
+    carriedBy.clear()
+    parked.clear()
+}
+
+internal fun allLoginsParked(carriedBy: Map<String, String>, parked: Map<String, Int>): Boolean =
+    carriedBy.isNotEmpty() && carriedBy.values.all { it in parked }

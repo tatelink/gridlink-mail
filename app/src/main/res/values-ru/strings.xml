@@ -1661,4 +1661,33 @@
     <string name="gl_list_section_earlier">Ранее</string>
     <string name="gl_list_to_more">Кому: %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(нет получателя)</string>
+    <string name="gl_cal_repeat">Повтор</string>
+    <string name="gl_cal_repeat_never">Не повторяется</string>
+    <string name="gl_cal_repeat_weekdays">По будням</string>
+    <string name="gl_cal_repeat_other">Другое</string>
+    <string name="gl_cal_repeat_ends_never">Никогда</string>
+    <string name="gl_cal_repeat_ends_after">После определённого числа раз</string>
+    <string name="gl_cal_repeat_fewer">На один раз меньше</string>
+    <string name="gl_cal_repeat_more">На один раз больше</string>
+    <string name="gl_thread_body_loading">Загрузка письма…</string>
+    <string name="gl_thread_body_empty">В этом письме нет текста.</string>
+    <string name="gl_thread_attachments_hide">Скрыть вложения</string>
+    <string name="gl_thread_attachments_show">Показать вложения</string>
+    <string name="gl_vm_undo_delete_failed">Не удалось вернуть некоторые письма. Они остались в корзине.</string>
+    <string name="settings_dav_password_label">Пароль календаря и контактов</string>
+    <string name="settings_dav_password_help">Нужен, только если сервис требует отдельный пароль для календаря и контактов, например mailbox.org с двухфакторным входом. Оставьте пустым, чтобы использовать пароль почты.</string>
+    <string name="settings_dav_password_saved">Отдельный пароль сохранён. Введите новый, чтобы заменить его.</string>
+    <string name="settings_dav_password_clear">Использовать пароль почты</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d вложение</item>
+        <item quantity="few">%1$d вложения</item>
+        <item quantity="many">%1$d вложений</item>
+        <item quantity="other">%1$d вложения</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Перемещено в корзину: %1$d письмо</item>
+        <item quantity="few">Перемещено в корзину: %1$d письма</item>
+        <item quantity="many">Перемещено в корзину: %1$d писем</item>
+        <item quantity="other">Перемещено в корзину: %1$d письма</item>
+    </plurals>
 </resources>

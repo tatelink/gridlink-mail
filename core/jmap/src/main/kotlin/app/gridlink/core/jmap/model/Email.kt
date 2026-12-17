@@ -163,15 +163,29 @@ data class Email(
     fun textContent(): String? =
         textBody.firstOrNull()?.partId?.let { bodyValues[it]?.value }
 
+    /** No readable body of either kind came with this message. A mail of only files is one too. */
+    fun hasNoText(): Boolean = htmlContent().isNullOrBlank() && textContent().isNullOrBlank()
+
+    /** Every non-text part, wherever the server filed it (see [isInlineMedia]), each one once. */
+    private fun mediaAndAttachmentParts(): List<EmailBodyPart> =
+        (attachments + textBody.filter(::isInlineMedia) + htmlBody.filter(::isInlineMedia))
+            .distinctBy { it.partId ?: it }
+
     /**
-     * Image parts referenced inline by a Content-ID (`cid:`), rendered in the body. JMAP parts
-     * carry a blobId, IMAP parts a partId (the MIME section); either is fetchable.
+     * Image parts the HTML body cites by Content-ID ([isBodyImage]), rendered in the body; none
+     * without HTML. JMAP parts carry a blobId, IMAP parts a partId (the MIME section); either is
+     * fetchable.
+     *
+     * 🔴 Cited, not merely carrying a Content-ID. Gmail gives every attached photo one, so reading
+     * the header alone filed a photo-only message as "all inline": the paperclip showed in the
+     * list and the open message showed nothing at all (GitHub #47, upstream #297).
      */
-    fun inlineImageParts(): List<EmailBodyPart> =
-        attachments.filter {
-            (it.blobId != null || it.partId != null) &&
-                !it.cid.isNullOrBlank() && it.type?.startsWith("image/") == true
+    fun inlineImageParts(): List<EmailBodyPart> {
+        val cited = citedContentIds(htmlContent())
+        return mediaAndAttachmentParts().filter {
+            (it.blobId != null || it.partId != null) && isBodyImage(it.type, it.cid, cited)
         }
+    }
 
     /**
      * Inline images this message carries that are past what we will load automatically
@@ -198,7 +212,7 @@ data class Email(
     /** Attachments shown as downloadable files (everything that isn't an inline image or invite). */
     fun fileAttachmentParts(): List<EmailBodyPart> {
         val inline = inlineImageParts().toSet()
-        return attachments.filter { part ->
+        return mediaAndAttachmentParts().filter { part ->
             // A calendar invite shows only as the event card, never also as a redundant file row.
             if (part.type?.startsWith("text/calendar") == true) return@filter false
             // PGP/MIME control parts (version blob, detached signature) are protocol
@@ -237,3 +251,11 @@ private val CRYPTO_CONTROL_TYPES = setOf(
     "application/pkcs7-signature",
     "application/x-pkcs7-signature",
 )
+
+/**
+ * RFC 8621 §4.1.4 lists an image inline in a multipart/mixed in [Email.textBody] and
+ * [Email.htmlBody], and a server may repeat it in [Email.attachments]. A part without a type is a
+ * synthetic text part.
+ */
+private fun isInlineMedia(part: EmailBodyPart): Boolean =
+    part.type?.startsWith("text/", ignoreCase = true) == false

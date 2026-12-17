@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -21,6 +22,7 @@ import app.gridlink.ui.theme.GridlinkType
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 private val EVENT_DATE: DateTimeFormatter get() = calendarFormatter("EEEdMMM", "EEE d MMM")
 
@@ -130,6 +132,11 @@ fun GridlinkEventFormScreen(
     var notes by remember { mutableStateOf(TextFieldValue(initial?.notes.orEmpty())) }
     var category by remember { mutableStateOf(TextFieldValue(initial?.category.orEmpty())) }
     var reminders by remember { mutableStateOf(initial?.reminders.orEmpty().distinct().sorted()) }
+    var repeat by remember { mutableStateOf(initial?.rrule) }
+    // 🔴 Where the rule counts from. The day on screen is whichever occurrence was tapped, so "9
+    // times" counted from it named an end weeks past the real one. Moving the day moves the whole
+    // series by as much, which is what the writer does with it.
+    val seriesStart = initial?.seriesStart?.plusDays(ChronoUnit.DAYS.between(initial.date, day)) ?: day
     var picking by remember { mutableStateOf<GridlinkEventPicker?>(null) }
     // Which calendar the event goes into (a new one) or stays in (an edit, until another is picked).
     // Resolved against the live list on every frame rather than frozen at open, so a list that
@@ -195,6 +202,9 @@ fun GridlinkEventFormScreen(
                     notes = notes.text.trim().takeIf { it.isNotBlank() },
                     category = category.text.trim().takeIf { it.isNotBlank() },
                     reminders = reminders,
+                    rrule = repeat,
+                    seriesStart = seriesStart.takeIf { repeat != null },
+                    repeating = initial?.repeating ?: false,
                     // Verbatim, like the id: the ticket the writer issued must come back to it
                     // unchanged, and a new event has none until a writer gives it one.
                     handle = initial?.handle.orEmpty(),
@@ -280,6 +290,32 @@ fun GridlinkEventFormScreen(
             GridlinkFormDivider()
         }
 
+        // 🔴 Not on a day that was edited out of its series. It carries no rule of its own, so this
+        // row would say "does not repeat" about something that plainly does, and setting a rule here
+        // would start a second series inside the first.
+        if (initial?.repeating != true || initial.rrule != null) {
+            val res = LocalContext.current.resources
+            val locale = LocalConfiguration.current.locales[0]
+            GridlinkFormPickRow(
+                label = stringResource(R.string.gl_cal_repeat).uppercase(),
+                value = gridlinkRepeatLabel(res, locale, repeat, seriesStart),
+                onClick = { picking = GridlinkEventPicker.REPEAT },
+                active = picking == GridlinkEventPicker.REPEAT,
+                modifier = Modifier.testTag("gridlink-event-repeat"),
+            )
+            GridlinkFormDivider()
+            repeat?.let { rule ->
+                GridlinkFormPickRow(
+                    label = stringResource(R.string.gl_cal_picker_ends).uppercase(),
+                    value = gridlinkRepeatEndLabel(res, locale, rule, seriesStart),
+                    onClick = { picking = GridlinkEventPicker.REPEAT_END },
+                    active = picking == GridlinkEventPicker.REPEAT_END,
+                    modifier = Modifier.testTag("gridlink-event-repeat-end"),
+                )
+                GridlinkFormDivider()
+            }
+        }
+
         GridlinkFormTextRow(
             value = location,
             onValueChange = { location = it },
@@ -346,7 +382,7 @@ fun GridlinkEventFormScreen(
     when (picking) {
         GridlinkEventPicker.DATE -> GridlinkDatePickerSheet(
             selected = day,
-            onPick = { day = it },
+            onPick = { day = gridlinkRepeatDay(it, repeat) },
             onDismiss = { picking = null },
         )
 
@@ -392,9 +428,29 @@ fun GridlinkEventFormScreen(
             onDismiss = { picking = null },
         )
 
+        GridlinkEventPicker.REPEAT -> GridlinkRepeatPickerSheet(
+            selected = repeat,
+            original = initial?.rrule,
+            start = seriesStart,
+            onPick = {
+                repeat = it
+                day = gridlinkRepeatDay(day, it)
+            },
+            onDismiss = { picking = null },
+        )
+
+        GridlinkEventPicker.REPEAT_END -> repeat?.let { rule ->
+            GridlinkRepeatEndSheet(
+                rrule = rule,
+                start = seriesStart,
+                onChange = { repeat = it },
+                onDismiss = { picking = null },
+            )
+        }
+
         null -> Unit
     }
 }
 
 /** Which picker is open, if any. */
-private enum class GridlinkEventPicker { DATE, START, END, REMINDERS, CALENDAR }
+private enum class GridlinkEventPicker { DATE, START, END, REPEAT, REPEAT_END, REMINDERS, CALENDAR }

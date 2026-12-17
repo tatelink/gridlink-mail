@@ -6,6 +6,7 @@ import app.gridlink.R
 import app.gridlink.core.data.mail.MailRepository
 import app.gridlink.core.data.mail.OAuthProvider
 import app.gridlink.core.jmap.DeviceTokenResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,7 +90,7 @@ class OutlookSignIn(
                         DeviceTokenResult.Pending -> Unit
                         DeviceTokenResult.SlowDown -> interval += 5
                         is DeviceTokenResult.Failed -> {
-                            _outcomes.emit(OutlookOutcome.Error(appContext.getString(R.string.connect_oauth_denied)))
+                            _outcomes.emit(OutlookOutcome.Error(oauthFailureMessage(appContext, result)))
                             _progress.value = OutlookProgress.Idle
                             return@launch
                         }
@@ -97,6 +98,8 @@ class OutlookSignIn(
                 }
                 _outcomes.emit(OutlookOutcome.Error(appContext.getString(R.string.connect_oauth_expired)))
                 _progress.value = OutlookProgress.Idle
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 _outcomes.emit(OutlookOutcome.Error(t.message ?: t.javaClass.simpleName))
                 _progress.value = OutlookProgress.Idle

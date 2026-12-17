@@ -408,7 +408,7 @@ private fun GridlinkContactRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.messageRowHeight)
+            .height(GridlinkDimens.messageRowHeight.gridlinkGrown())
             .background(fill)
             .clickable(onClick = onClick),
     ) {

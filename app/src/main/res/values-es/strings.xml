@@ -1615,4 +1615,31 @@
     <string name="gl_list_section_earlier">Anteriores</string>
     <string name="gl_list_to_more">Para %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(sin destinatario)</string>
+    <string name="gl_cal_repeat">Repetir</string>
+    <string name="gl_cal_repeat_never">No se repite</string>
+    <string name="gl_cal_repeat_weekdays">De lunes a viernes</string>
+    <string name="gl_cal_repeat_other">Personalizado</string>
+    <string name="gl_cal_repeat_ends_never">Nunca</string>
+    <string name="gl_cal_repeat_ends_after">Después de un número de veces</string>
+    <string name="gl_cal_repeat_fewer">Una vez menos</string>
+    <string name="gl_cal_repeat_more">Una vez más</string>
+    <string name="gl_thread_body_loading">Cargando mensaje…</string>
+    <string name="gl_thread_body_empty">Este mensaje no tiene texto.</string>
+    <string name="gl_thread_attachments_hide">Ocultar adjuntos</string>
+    <string name="gl_thread_attachments_show">Mostrar adjuntos</string>
+    <string name="gl_vm_undo_delete_failed">No se pudieron recuperar algunos mensajes. Siguen en la papelera.</string>
+    <string name="settings_dav_password_label">Contraseña de calendario y contactos</string>
+    <string name="settings_dav_password_help">Solo hace falta si tu proveedor pide una contraseña distinta para el calendario y los contactos, por ejemplo mailbox.org con verificación en dos pasos. Déjalo en blanco para usar la contraseña del correo.</string>
+    <string name="settings_dav_password_saved">Hay una contraseña distinta guardada. Escribe una nueva para sustituirla.</string>
+    <string name="settings_dav_password_clear">Usar la contraseña del correo</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d adjunto</item>
+        <item quantity="many">%1$d adjuntos</item>
+        <item quantity="other">%1$d adjuntos</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Movido a la papelera</item>
+        <item quantity="many">%1$d mensajes movidos a la papelera</item>
+        <item quantity="other">%1$d mensajes movidos a la papelera</item>
+    </plurals>
 </resources>

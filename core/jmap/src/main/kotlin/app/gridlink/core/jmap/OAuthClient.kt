@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 
 /** OAuth 2.0 authorization-server metadata (RFC 8414), trimmed to what we use. */
 @Serializable
@@ -59,11 +60,13 @@ data class OAuthError(
 /** One device-token poll outcome (RFC 8628 §3.5). */
 sealed interface DeviceTokenResult {
     data class Success(val tokens: OAuthTokens) : DeviceTokenResult
-    /** `authorization_pending` — the user hasn't approved yet; keep polling. */
+
+    /** `authorization_pending`, or no answer at all this time: keep polling. */
     data object Pending : DeviceTokenResult
     /** `slow_down` — poll less often (increase the interval by 5s, per RFC). */
     data object SlowDown : DeviceTokenResult
-    /** Terminal failure: `expired_token`, `access_denied`, or an HTTP/transport error.
+
+    /** Terminal failure: `expired_token`, `access_denied`, or an HTTP error that is not a hiccup.
      *  [description] and [aadstsCode] carry the server's `error_description` detail when present. */
     data class Failed(
         val error: String,
@@ -141,9 +144,11 @@ class OAuthClient internal constructor(
                     DeviceTokenResult.Success(json.decodeFromString<OAuthTokens>(body))
                 } else {
                     val parsed = parseError(body)
-                    when (parsed?.error) {
-                        "authorization_pending" -> DeviceTokenResult.Pending
-                        "slow_down" -> DeviceTokenResult.SlowDown
+                    when {
+                        parsed?.error == "authorization_pending" -> DeviceTokenResult.Pending
+                        parsed?.error == "slow_down" -> DeviceTokenResult.SlowDown
+                        // The sign-in service is having a moment; it has not refused anybody.
+                        response.code in TRANSIENT_CODES -> DeviceTokenResult.Pending
                         else -> DeviceTokenResult.Failed(
                             error = parsed?.error ?: "http_${response.code}",
                             description = parsed?.description.orEmpty(),
@@ -152,7 +157,18 @@ class OAuthClient internal constructor(
                     }
                 }
             }
-        }.getOrElse { DeviceTokenResult.Failed(it.message ?: "network error") }
+        }.getOrElse {
+            // 🔴 A poll that never reached the server says nothing about the sign-in, so it is asked
+            // again and not reported as a refusal. The polling runs while the user is in the BROWSER,
+            // which is exactly when Android cuts a background app's network: one lost request used to
+            // end the flow with "declined or cancelled" while the browser said it had been approved
+            // (GitHub #48). The code's own expiry is what bounds the waiting (RFC 8628 §3.5).
+            if (it is IOException) {
+                DeviceTokenResult.Pending
+            } else {
+                DeviceTokenResult.Failed(it.message ?: "unreadable answer")
+            }
+        }
     }
 
     /** Exchange a refresh token for a fresh access token (RFC 6749 §6). */
@@ -184,6 +200,9 @@ class OAuthClient internal constructor(
     }.getOrNull()
 
     private companion object {
+        /** Timeout, rate limit and server-side failures: worth asking again. */
+        private val TRANSIENT_CODES = setOf(408, 429, 500, 502, 503, 504)
+
         private val AADSTS_REGEX = Regex("AADSTS\\d+")
     }
 }

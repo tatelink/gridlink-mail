@@ -503,7 +503,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                 DeviceTokenResult.Pending -> Unit
                 DeviceTokenResult.SlowDown -> interval += 5
                 is DeviceTokenResult.Failed -> {
-                    _state.value = ConnectState.Error(string(R.string.connect_oauth_denied))
+                    _state.value = ConnectState.Error(oauthFailureMessage(getApplication<Application>(), result))
                     return
                 }
             }

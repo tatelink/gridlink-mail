@@ -129,7 +129,10 @@ object JsCalendarWrite {
         // A rule belongs to the series, never to one instance's override.
         if (EventField.RECURRENCE in touched && instance == null) {
             val rule = rrule?.trim()?.removePrefix("RRULE:")?.takeIf { it.isNotBlank() }?.let { toRecurrenceRule(it) }
-            set("recurrenceRules", rule?.let { JsonArray(listOf(it)) } ?: JsonNull)
+            // 🔴 Singular, the name [create] writes and [JsCalendar] reads. The plural is RFC 8984's
+            // spelling and Stalwart refuses it outright ("Invalid property", verified live
+            // 2026-12-16), which failed every edit of a repeat rule over JMAP.
+            set("recurrenceRule", rule ?: JsonNull)
         }
         return patch
     }

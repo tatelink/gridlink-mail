@@ -1577,4 +1577,29 @@
     <string name="gl_list_section_earlier">Eerder</string>
     <string name="gl_list_to_more">Aan %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(geen ontvanger)</string>
+    <string name="gl_cal_repeat">Herhalen</string>
+    <string name="gl_cal_repeat_never">Wordt niet herhaald</string>
+    <string name="gl_cal_repeat_weekdays">Elke werkdag</string>
+    <string name="gl_cal_repeat_other">Aangepast</string>
+    <string name="gl_cal_repeat_ends_never">Nooit</string>
+    <string name="gl_cal_repeat_ends_after">Na een aantal keer</string>
+    <string name="gl_cal_repeat_fewer">Eén keer minder</string>
+    <string name="gl_cal_repeat_more">Eén keer meer</string>
+    <string name="gl_thread_body_loading">Bericht laden…</string>
+    <string name="gl_thread_body_empty">Dit bericht heeft geen tekst.</string>
+    <string name="gl_thread_attachments_hide">Bijlagen verbergen</string>
+    <string name="gl_thread_attachments_show">Bijlagen tonen</string>
+    <string name="gl_vm_undo_delete_failed">Sommige berichten konden niet worden teruggehaald. Ze staan nog in de prullenbak.</string>
+    <string name="settings_dav_password_label">Wachtwoord voor agenda en contacten</string>
+    <string name="settings_dav_password_help">Alleen nodig als je provider een apart wachtwoord voor agenda en contacten vraagt, bijvoorbeeld mailbox.org met tweestapsverificatie. Laat leeg om het e-mailwachtwoord te gebruiken.</string>
+    <string name="settings_dav_password_saved">Er is een apart wachtwoord opgeslagen. Typ een nieuw om het te vervangen.</string>
+    <string name="settings_dav_password_clear">Het e-mailwachtwoord gebruiken</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d bijlage</item>
+        <item quantity="other">%1$d bijlagen</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Naar de prullenbak verplaatst</item>
+        <item quantity="other">%1$d berichten naar de prullenbak verplaatst</item>
+    </plurals>
 </resources>

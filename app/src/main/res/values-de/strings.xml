@@ -1574,4 +1574,29 @@
     <string name="gl_list_section_earlier">Früher</string>
     <string name="gl_list_to_more">An %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(kein Empfänger)</string>
+    <string name="gl_cal_repeat">Wiederholen</string>
+    <string name="gl_cal_repeat_never">Wiederholt sich nicht</string>
+    <string name="gl_cal_repeat_weekdays">Jeden Werktag (Mo–Fr)</string>
+    <string name="gl_cal_repeat_other">Benutzerdefiniert</string>
+    <string name="gl_cal_repeat_ends_never">Nie</string>
+    <string name="gl_cal_repeat_ends_after">Nach einer bestimmten Anzahl</string>
+    <string name="gl_cal_repeat_fewer">Einmal weniger</string>
+    <string name="gl_cal_repeat_more">Einmal mehr</string>
+    <string name="gl_thread_body_loading">Nachricht wird geladen…</string>
+    <string name="gl_thread_body_empty">Diese Nachricht enthält keinen Text.</string>
+    <string name="gl_thread_attachments_hide">Anhänge ausblenden</string>
+    <string name="gl_thread_attachments_show">Anhänge anzeigen</string>
+    <string name="gl_vm_undo_delete_failed">Einige Nachrichten konnten nicht zurückgeholt werden. Sie liegen noch im Papierkorb.</string>
+    <string name="settings_dav_password_label">Passwort für Kalender und Kontakte</string>
+    <string name="settings_dav_password_help">Nur nötig, wenn Ihr Anbieter für Kalender und Kontakte ein eigenes Passwort verlangt, zum Beispiel mailbox.org mit Zwei-Faktor-Anmeldung. Leer lassen, um das E-Mail-Passwort zu verwenden.</string>
+    <string name="settings_dav_password_saved">Ein eigenes Passwort ist gespeichert. Geben Sie ein neues ein, um es zu ersetzen.</string>
+    <string name="settings_dav_password_clear">Stattdessen das E-Mail-Passwort verwenden</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d Anhang</item>
+        <item quantity="other">%1$d Anhänge</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">In den Papierkorb verschoben</item>
+        <item quantity="other">%1$d Nachrichten in den Papierkorb verschoben</item>
+    </plurals>
 </resources>

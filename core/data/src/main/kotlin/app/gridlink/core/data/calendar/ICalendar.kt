@@ -349,22 +349,20 @@ object ICalendar {
         reminders: List<Int> = emptyList(),
         /**
          * An RRULE value, verbatim, or null for a one-off. Passed through rather than re-derived:
-         * this app models no recurrence editor, so the only rules it ever writes are ones it was
-         * handed (see [ParsedEvent.rrule]), and re-generating one from a parsed shape could only
-         * ever say less than the organiser's own line did.
+         * an invitation's rule is the organiser's own line (see [ParsedEvent.rrule]), and
+         * re-generating one from a parsed shape could only ever say less than it did.
          *
-         * 🔴 Only written for a TIMED event, and only when the value is one this app can read back.
-         * An RRULE against an all-day DTSTART is a different set of rules about what UNTIL means,
-         * and a rule that survives the write but not the read is an event whose repeats vanish on
-         * the next sync.
+         * 🔴 On an ALL-DAY event, a rule whose UNTIL carries a time is not written. RFC 5545
+         * §3.3.10 wants UNTIL to be a date when DTSTART is one, and servers are entitled to refuse
+         * the mismatch. A rule with no UNTIL, or a date one, says the same thing either way.
          */
         rrule: String? = null,
     ): String {
         val lines = ArrayList<String>()
         lines += "BEGIN:VCALENDAR"
         lines += "VERSION:2.0"
-        val repeatRule = rrule.takeUnless { allDay }?.let(::safeRrule)
-        val seriesZone = seriesZoneFor(repeatRule, zone)
+        val repeatRule = safeRrule(rrule)?.takeUnless { allDay && TIMED_UNTIL.containsMatchIn(it) }
+        val seriesZone = seriesZoneFor(repeatRule.takeUnless { allDay }, zone)
         lines += "PRODID:-//Gridlink Mail//EN"
         seriesZone?.let { lines += vtimezone(it, start) }
         // No METHOD. A METHOD makes this an iTIP message rather than a calendar object, and the two
@@ -390,8 +388,8 @@ object ICalendar {
             end?.takeIf { it.isAfter(start) }?.let {
                 lines += "DTEND${spell(it)}"
             }
-            repeatRule?.let { lines += "RRULE:$it" }
         }
+        repeatRule?.let { lines += "RRULE:$it" }
         lines += "SUMMARY:${escapeText(summary)}"
         location?.takeIf { it.isNotBlank() }?.let { lines += "LOCATION:${escapeText(it)}" }
         description?.takeIf { it.isNotBlank() }?.let { lines += "DESCRIPTION:${escapeText(it)}" }
@@ -426,6 +424,9 @@ object ICalendar {
         } else {
             ":${UTC_DATE_TIME.format(at.atZone(zone))}"
         }
+
+    /** An UNTIL that names a time of day, which an all-day event may not carry. See [buildEvent]. */
+    private val TIMED_UNTIL = Regex("UNTIL=\\d{8}T", RegexOption.IGNORE_CASE)
 
     /** How many years of clock changes [vtimezone] spells out after a series starts. */
     private const val VTIMEZONE_YEARS = 30L
@@ -496,8 +497,7 @@ object ICalendar {
      * with FREQ= is not one RFC 5545 §3.3.10 describes, and a silently-dropped rule beats an
      * invented one: the meeting still lands, it just lands once, which is visible.
      *
-     * Deliberately NOT a full grammar check. Everything past FREQ= is the organiser's business and
-     * this app has no recurrence editor to have an opinion with; the job here is to stop the value
+     * Deliberately NOT a full grammar check. Everything past FREQ= is the organiser's business; the job here is to stop the value
      * doing something a value cannot do, not to referee it.
      */
     private fun safeRrule(rrule: String?): String? {
@@ -643,6 +643,40 @@ object ICalendar {
             }
         }
     }
+
+    /**
+     * DTSTART and DTEND for a one-off that is becoming a series: wall times in [zone].
+     *
+     * 🔴 A one-off is stored as a UTC instant, which is exact for a single event and wrong for a
+     * repeating one: 9am every Monday, anchored to 14:00Z, is 10am from the next clock change on.
+     * [buildEvent] spells a new series in its zone for that reason, and an event that becomes one
+     * by an edit has to end up the same. [times] are used only when the edit [moved] them;
+     * otherwise the stored instants are converted, so a missing DTEND stays missing.
+     */
+    private fun seriesTimeLines(
+        logicals: List<List<String>>,
+        target: Vevent,
+        zone: ZoneId,
+        times: Pair<LocalDateTime, LocalDateTime?>,
+        moved: Boolean,
+    ): List<String> {
+        fun stored(name: String): LocalDateTime? = propertyIn(logicals, target, name)?.let { line ->
+            runCatching {
+                LocalDateTime.parse(valueOf(line).trim().removeSuffix("Z"), DATE_TIME)
+                    .atZone(ZoneOffset.UTC).withZoneSameInstant(zone).toLocalDateTime()
+            }.getOrNull()
+        }
+        val start = if (moved) times.first else stored("DTSTART") ?: times.first
+        val end = if (moved) times.second else stored("DTEND")
+        return listOfNotNull(
+            "DTSTART${timeValue(start, zone, zone)}",
+            end?.takeIf { it.isAfter(start) }?.let { "DTEND${timeValue(it, zone, zone)}" },
+        )
+    }
+
+    /** Whether the file already defines [zone], so a second VTIMEZONE is not written beside it. */
+    private fun namesZone(logicals: List<List<String>>, zone: ZoneId): Boolean =
+        logicals.any { nameOf(it) == "TZID" && valueOf(it).trim() == zone.id }
 
     /**
      * RECURRENCE-ID for the instance that started at [instance], spelled the way the series spells
@@ -892,6 +926,8 @@ object ICalendar {
      *   every occurrence past the next daylight-saving change by an hour. It also obliges the
      *   caller: [start] and [end] must then be wall times in the TARGET's zone, not the viewer's.
      */
+    // One flat pass over the file's lines; the branches are the fields an edit can touch.
+    @Suppress("CyclomaticComplexMethod")
     fun patchEvent(
         raw: String,
         uid: String,
@@ -915,28 +951,38 @@ object ICalendar {
 
         val logicals = logicalLines(raw)
         val target = locate(logicals, uid, recurrenceId, zone) ?: return null
-        val keep = if (keepTimeSpelling) spellingOf(propertyIn(logicals, target, "DTSTART")) else null
+        val stored = spellingOf(propertyIn(logicals, target, "DTSTART"))
+        val keep = if (keepTimeSpelling) stored else null
+        val rule = ruleLines(touched, recurrenceId, rrule)
+        val startsSeries = !allDay && rule.isNotEmpty() && propertyIn(logicals, target, "RRULE") == null
+        val newSeriesZone = zone.takeIf { startsSeries && needsZone(stored, touched, it) }
 
         val replacements = buildList {
             addAll(
                 fieldLines(touched, summary, location, description, category, reminders),
             )
-            addAll(ruleLines(touched, recurrenceId, rrule))
-            if (EventField.TIME in touched) {
+            addAll(rule)
+            if (newSeriesZone != null) {
+                addAll(seriesTimeLines(logicals, target, newSeriesZone, start to end, EventField.TIME in touched))
+            } else if (EventField.TIME in touched) {
                 addAll(timeLines(keep, allDay, start, end, zone))
-                add("SEQUENCE:${target.sequence + 1}")
             }
+            if (EventField.TIME in touched) add("SEQUENCE:${target.sequence + 1}")
         }
+        val removed = removedNames(touched) + if (newSeriesZone != null) setOf("DTSTART", "DTEND") else emptySet()
 
         val out = ArrayList<String>()
         for (i in logicals.indices) {
             if (i == target.begin) {
+                if (newSeriesZone != null && !namesZone(logicals, newSeriesZone)) {
+                    out.addAll(vtimezone(newSeriesZone, start))
+                }
                 out.addAll(logicals[i])
                 out.addAll(
                     bodyLines(
                         logicals = logicals,
                         event = target,
-                        remove = removedNames(touched),
+                        remove = removed,
                         dropAlarms = EventField.REMINDERS in touched,
                     ),
                 )
@@ -949,6 +995,11 @@ object ICalendar {
         }
         return out.joinToString(terminator)
     }
+
+    /** Whether an event [stored] this way has to be written in [zone] before it can repeat by the clock. */
+    private fun needsZone(stored: TimeSpelling?, touched: Set<EventField>, zone: ZoneId): Boolean =
+        !zone.rules.isFixedOffset &&
+            (stored?.kind == TimeKind.UTC || EventField.TIME in touched && stored?.kind == TimeKind.DATE)
 
     /**
      * Split ONE occurrence out of a repeating event: a new VEVENT carrying the master's UID and a

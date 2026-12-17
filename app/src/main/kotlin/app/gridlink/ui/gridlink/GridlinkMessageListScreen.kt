@@ -328,6 +328,12 @@ fun GridlinkMessageListScreen(
      */
     removeRequest: GridlinkRemoveRequest? = null,
     /**
+     * The [removeRequest] has been carried out and the caller should drop it. Kept, it would run a
+     * second time when this screen next enters the composition, since a fresh one has no memory of
+     * having answered it.
+     */
+    onRemoveRequestApplied: () -> Unit = {},
+    /**
      * §7's reading pane, or null for the compact layout. Forwarded to [GridlinkScaffold] verbatim.
      *
      * ⚠️ This screen does not decide whether the window is wide enough. [GridlinkRoot] measures and
@@ -819,6 +825,7 @@ fun GridlinkMessageListScreen(
             // See [GridlinkRemoveRequest.moveTo].
             val destination = it.moveTo
             if (destination != null) onMove(it.ids, destination) else onAction(it.ids, it.action)
+            onRemoveRequestApplied()
         }
     }
 

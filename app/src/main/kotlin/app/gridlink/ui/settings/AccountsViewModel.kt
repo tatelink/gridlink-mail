@@ -229,6 +229,12 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
         refresh()
     }
 
+    /** Whether the account has its own calendar and contacts password. */
+    fun hasDavPassword(id: String): Boolean = store.hasDavPassword(id)
+
+    /** Keep a separate calendar and contacts password, or go back to the mail one when blank. */
+    fun saveDavPassword(id: String, password: String) = store.updateDavPassword(id, password)
+
     // --- Sign in an inert (imported) account via Microsoft OAuth device flow ---
 
     /** Device-flow sign-in state for the account detail screen of an inert OAuth account. */

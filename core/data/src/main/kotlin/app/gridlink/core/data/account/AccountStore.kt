@@ -68,6 +68,12 @@ data class AccountCredentials(
     /** The user's explicit CalDAV/CardDAV server, or blank to discover one. See [StoredAccount.davServer]. */
     val davServer: String = "",
     /**
+     * The password for calendars and contacts when the provider wants a different one from mail, or
+     * blank to use the mail password. mailbox.org with two-factor sign-in is the case that reached
+     * support: each service there takes its own app password.
+     */
+    val davPassword: String = "",
+    /**
      * The login name, when the server will not take the address as one. Null or blank means they
      * are the same thing, which is the case for most servers and every account created before this
      * field existed.
@@ -427,6 +433,26 @@ class AccountStore(context: Context) {
         )
     }
 
+    /** Whether this account has its own calendar and contacts password. See [AccountCredentials.davPassword]. */
+    fun hasDavPassword(id: String): Boolean = prefs.contains(davPasswordKey(id))
+
+    /**
+     * Store this account's own calendar and contacts password, or drop it when [password] is blank.
+     *
+     * Written under the account itself, not its login like the mail password: it goes with
+     * [StoredAccount.davServer], which is the account's own setting too.
+     */
+    @Synchronized
+    fun updateDavPassword(id: String, password: String) {
+        if (account(id) == null) return
+        if (password.isBlank()) {
+            prefs.edit().remove(davPasswordKey(id)).apply()
+            return
+        }
+        val encrypted = KeystoreCrypto.encrypt(password.toByteArray(Charsets.UTF_8), davAadFor(id))
+        prefs.edit().putString(davPasswordKey(id), Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+    }
+
     /** Optional signature for an account (null id = current account); blank if none. */
     fun signature(accountId: String?): String =
         (accountId?.let { account(it) } ?: currentAccount())?.signature.orEmpty()
@@ -693,7 +719,7 @@ class AccountStore(context: Context) {
     /** Remove an account; if it was current, fall back to another (or none). */
     @Synchronized
     fun remove(id: String) {
-        prefs.edit().remove(passwordKey(id)).apply()
+        prefs.edit().remove(passwordKey(id)).remove(davPasswordKey(id)).apply()
         val remaining = accounts().filterNot { it.id == id }
         saveAccounts(remaining)
         if (currentId() == id || remaining.none { it.id == prefs.getString(KEY_CURRENT, null) }) {
@@ -739,6 +765,7 @@ class AccountStore(context: Context) {
         return AccountCredentials(
             server = account.server,
             davServer = account.davServer,
+            davPassword = readDavPassword(id),
             username = account.username,
             // The login's, for the same reason its auth type is: a sub-account authenticates as
             // whoever its login authenticates as, and it has no credential of its own.
@@ -826,7 +853,7 @@ class AccountStore(context: Context) {
     fun removeCascading(id: String): List<String> {
         val target = account(id) ?: return emptyList()
         val ids = (listOf(id) + if (target.isLinked) emptyList() else linkedAccounts(id).map { it.id }).distinct()
-        prefs.edit().apply { ids.forEach { remove(passwordKey(it)) } }.apply()
+        prefs.edit().apply { ids.forEach { remove(passwordKey(it)).remove(davPasswordKey(it)) } }.apply()
         val remaining = accounts().filterNot { it.id in ids }
         saveAccounts(remaining)
         if (currentId() in ids || remaining.none { it.id == prefs.getString(KEY_CURRENT, null) }) {
@@ -1091,6 +1118,17 @@ class AccountStore(context: Context) {
             String(KeystoreCrypto.decrypt(raw), Charsets.UTF_8)
         }.getOrNull()?.also { writePassword(id, it) }
     }
+
+    private fun readDavPassword(id: String): String {
+        val encrypted = prefs.getString(davPasswordKey(id), null) ?: return ""
+        return runCatching {
+            String(KeystoreCrypto.decrypt(Base64.decode(encrypted, Base64.NO_WRAP), davAadFor(id)), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun davAadFor(id: String) = "davpw:$id".toByteArray(Charsets.UTF_8)
+
+    private fun davPasswordKey(id: String) = "davpw_$id"
 
     /** AAD tying a password blob to its account slot, so it can't be swapped between accounts. */
     private fun aadFor(id: String) = "pw:$id".toByteArray(Charsets.UTF_8)

@@ -1615,4 +1615,29 @@
     <string name="gl_list_section_earlier">Earlier</string>
     <string name="gl_list_to_more">To %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(no recipient)</string>
+    <string name="gl_cal_repeat">Repeat</string>
+    <string name="gl_cal_repeat_never">Does not repeat</string>
+    <string name="gl_cal_repeat_weekdays">Every weekday</string>
+    <string name="gl_cal_repeat_other">Custom</string>
+    <string name="gl_cal_repeat_ends_never">Never</string>
+    <string name="gl_cal_repeat_ends_after">After a number of times</string>
+    <string name="gl_cal_repeat_fewer">One fewer time</string>
+    <string name="gl_cal_repeat_more">One more time</string>
+    <string name="gl_thread_body_loading">Loading message…</string>
+    <string name="gl_thread_body_empty">This message has no text.</string>
+    <string name="gl_thread_attachments_hide">Hide attachments</string>
+    <string name="gl_thread_attachments_show">Show attachments</string>
+    <string name="gl_vm_undo_delete_failed">Some messages could not be brought back. They are still in the Trash.</string>
+    <string name="settings_dav_password_label">Calendar and contacts password</string>
+    <string name="settings_dav_password_help">Only needed when your provider wants a separate password for calendars and contacts, for example mailbox.org with two-factor sign-in. Leave blank to use the mail password.</string>
+    <string name="settings_dav_password_saved">A separate password is saved. Type a new one to replace it.</string>
+    <string name="settings_dav_password_clear">Use the mail password instead</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d attachment</item>
+        <item quantity="other">%1$d attachments</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Moved to Trash</item>
+        <item quantity="other">%1$d messages moved to Trash</item>
+    </plurals>
 </resources>

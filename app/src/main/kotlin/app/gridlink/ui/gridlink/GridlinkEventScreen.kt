@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -291,6 +292,21 @@ fun GridlinkEventScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = GridlinkSpacing.s4),
                     )
+                    event.rrule?.let { rule ->
+                        Text(
+                            text = gridlinkRepeatSummary(
+                                res,
+                                LocalConfiguration.current.locales[0],
+                                rule,
+                                event.seriesStart ?: event.date,
+                            ),
+                            style = GridlinkType.metadata,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = GridlinkSpacing.s4),
+                        )
+                    }
                 }
             }
 
@@ -768,7 +784,7 @@ private fun GridlinkEventDayRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.folderRowHeight)
+            .height(GridlinkDimens.folderRowHeight.gridlinkGrown())
             .clickable(onClick = onClick)
             .padding(horizontal = GridlinkSpacing.rowHorizontal),
         verticalAlignment = Alignment.CenterVertically,
@@ -824,7 +840,7 @@ private fun GridlinkEventMessageRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.folderRowHeight)
+            .height(GridlinkDimens.folderRowHeight.gridlinkGrown())
             .clickable(onClick = onClick)
             .padding(horizontal = GridlinkSpacing.rowHorizontal),
         verticalAlignment = Alignment.CenterVertically,

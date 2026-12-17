@@ -1619,4 +1619,31 @@
     <string name="gl_list_section_earlier">Anteriores</string>
     <string name="gl_list_to_more">Para %1$s (+%2$d)</string>
     <string name="gl_list_no_recipient">(sem destinatário)</string>
+    <string name="gl_cal_repeat">Repetir</string>
+    <string name="gl_cal_repeat_never">Não se repete</string>
+    <string name="gl_cal_repeat_weekdays">De segunda a sexta</string>
+    <string name="gl_cal_repeat_other">Personalizado</string>
+    <string name="gl_cal_repeat_ends_never">Nunca</string>
+    <string name="gl_cal_repeat_ends_after">Após um número de vezes</string>
+    <string name="gl_cal_repeat_fewer">Uma vez a menos</string>
+    <string name="gl_cal_repeat_more">Uma vez a mais</string>
+    <string name="gl_thread_body_loading">Carregando mensagem…</string>
+    <string name="gl_thread_body_empty">Esta mensagem não tem texto.</string>
+    <string name="gl_thread_attachments_hide">Ocultar anexos</string>
+    <string name="gl_thread_attachments_show">Mostrar anexos</string>
+    <string name="gl_vm_undo_delete_failed">Não foi possível recuperar algumas mensagens. Elas ainda estão na lixeira.</string>
+    <string name="settings_dav_password_label">Senha do calendário e dos contatos</string>
+    <string name="settings_dav_password_help">Necessária apenas se o seu provedor exigir uma senha separada para calendário e contatos, por exemplo mailbox.org com verificação em duas etapas. Deixe em branco para usar a senha do e-mail.</string>
+    <string name="settings_dav_password_saved">Há uma senha separada salva. Digite uma nova para substituí-la.</string>
+    <string name="settings_dav_password_clear">Usar a senha do e-mail</string>
+    <plurals name="gl_thread_attachments">
+        <item quantity="one">%1$d anexo</item>
+        <item quantity="many">%1$d anexos</item>
+        <item quantity="other">%1$d anexos</item>
+    </plurals>
+    <plurals name="gl_list_undo_deleted">
+        <item quantity="one">Movida para a lixeira</item>
+        <item quantity="many">%1$d mensagens movidas para a lixeira</item>
+        <item quantity="other">%1$d mensagens movidas para a lixeira</item>
+    </plurals>
 </resources>

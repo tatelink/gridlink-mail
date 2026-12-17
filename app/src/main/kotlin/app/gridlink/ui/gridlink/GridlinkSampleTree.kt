@@ -534,6 +534,15 @@ data class GridlinkEvent(
      */
     val repeating: Boolean = false,
     /**
+     * How it repeats, as an iCalendar RRULE value, or null when it does not. Null on a [repeating]
+     * event means the rule is not this occurrence's to change: the day was edited on its own once
+     * and now stands apart from its series.
+     */
+    val rrule: String? = null,
+
+    /** The first day of the series [rrule] describes, which is where a counted rule counts from. */
+    val seriesStart: LocalDate? = null,
+    /**
      * Which of the account's calendars this event is in ([GridlinkCalendarInfo.id]), or null when
      * nothing behind the screen knows. On a NEW event it is where the form asks the writer to put
      * it; null there means the account's default calendar.

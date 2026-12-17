@@ -890,7 +890,7 @@ private fun GridlinkFolderRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(GridlinkDimens.folderRowHeight)
+            .height(GridlinkDimens.folderRowHeight.gridlinkGrown())
             .then(
                 if (dragOffset != null) {
                     // 🔴 zIndex first, or the lifted row draws UNDER the rows it is passing over,
@@ -1151,7 +1151,7 @@ private fun GridlinkNewFolderRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(GridlinkDimens.folderRowHeight)
+                .height(GridlinkDimens.folderRowHeight.gridlinkGrown())
                 .then(
                     if (dropTarget) {
                         // The same outline a folder row gets, so "you may drop here" is one visual
