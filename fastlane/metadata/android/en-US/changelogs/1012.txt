@@ -1,0 +1,8 @@
+Gridlink Mail 2.1.9.
+
+- New: create repeating calendar events.
+- New: undo after deleting.
+- New: separate password for calendar and contacts.
+- Fixed: messages that opened blank, and photo-only mail.
+- Fixed: Delete in Archive, large text sizes, calendar server lookup, push retrying every 5 seconds.
+- Outlook sign-in survives a lost connection.
