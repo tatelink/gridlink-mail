@@ -934,6 +934,8 @@
     <string name="gridlink_full_screen">Pantalla completa</string>
     <string name="gridlink_exit_full_screen">Salir de pantalla completa</string>
     <string name="gridlink_search_empty_hint">Prueba con menos palabras o con otras. La búsqueda ya mira en todas las carpetas.</string>
+    <string name="gl_list_search_in">Buscar en %1$s</string>
+    <string name="gl_list_search_empty_here_hint">Prueba con menos palabras o con otras, o busca en todo el correo.</string>
     <string name="gl_cal_loading">Cargando</string>
     <string name="gl_cal_not_synced">No sincronizado hasta tan lejos</string>
     <plurals name="gl_cal_event_count">

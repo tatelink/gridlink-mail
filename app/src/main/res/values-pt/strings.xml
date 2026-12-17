@@ -938,6 +938,8 @@
     <string name="gridlink_full_screen">Tela cheia</string>
     <string name="gridlink_exit_full_screen">Sair da tela cheia</string>
     <string name="gridlink_search_empty_hint">Tente menos palavras ou outras. A busca já procura em todas as pastas.</string>
+    <string name="gl_list_search_in">Buscar em %1$s</string>
+    <string name="gl_list_search_empty_here_hint">Tente menos palavras ou outras, ou busque em todos os e-mails.</string>
     <string name="gl_cal_loading">Carregando</string>
     <string name="gl_cal_not_synced">Não sincronizado tão longe</string>
     <plurals name="gl_cal_event_count">

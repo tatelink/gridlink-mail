@@ -64,6 +64,15 @@ internal val weekStart: DayOfWeek get() = WeekStart.of(appLocale, deviceLocale)
 internal fun weekdayInitials(first: DayOfWeek = weekStart): List<String> =
     WeekStart.order(first).map { it.getDisplayName(TextStyle.NARROW, appLocale) }
 
+/**
+ * The heads over a run of day columns: [names] where every one of them [fits] its column, the single
+ * letters of [weekdayInitials] where any does not. All or none, since a row that mixes "TUE" with a
+ * bare "W" reads as a fault. At the largest system text size the seven three-letter names of a week
+ * are wider than their columns and ran together into one word.
+ */
+internal fun dayColumnHeads(days: List<LocalDate>, names: List<String>, fits: (String) -> Boolean): List<String> =
+    if (names.all(fits)) names else days.map { it.dayOfWeek.getDisplayName(TextStyle.NARROW, appLocale) }
+
 /** The date of the grid cell that starts this date's week. */
 internal fun LocalDate.weekStartDate(first: DayOfWeek = weekStart): LocalDate =
     minusDays(WeekStart.index(this, first).toLong())

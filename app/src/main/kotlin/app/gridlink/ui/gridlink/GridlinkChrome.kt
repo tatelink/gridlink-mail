@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -218,9 +220,15 @@ fun GridlinkHeader(
     modifier: Modifier = Modifier,
     selectedCount: Int = 0,
     subline: String? = null,
+    /**
+     * Step a long title down until it fits, for a screen whose [title] is a name somebody else chose.
+     * The line keeps its full-size height, so nothing under it moves when the row gets tighter.
+     */
+    fitTitle: Boolean = false,
 ) {
     val colors = GridlinkTheme.colors
     val selecting = selectedCount > 0
+    val titleLine = with(LocalDensity.current) { (GridlinkType.screenTitle.fontSize * TITLE_LINE).toDp() }
     Column(
         // Tighter than the 0.9 default now that the circle spills past the header instead of
         // being cropped to it: the same multiplier would wash half the screen and swallow the
@@ -238,6 +246,12 @@ fun GridlinkHeader(
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            autoSize = if (fitTitle) {
+                TextAutoSize.StepBased(TITLE_MIN, GridlinkType.screenTitle.fontSize, 1.sp)
+            } else {
+                null
+            },
+            modifier = if (fitTitle) Modifier.height(titleLine).wrapContentHeight() else Modifier,
         )
         // The whole metadata Text is conditional, not just its string: an empty Text would still
         // cost its 12dp lead-in and hold a phantom seat beside the title.
@@ -270,6 +284,12 @@ fun GridlinkHeader(
         }
     }
 }
+
+/** The smallest a fitted title gets before it ellipsises. Still clearly larger than a subject. */
+private val TITLE_MIN = 20.sp
+
+/** The title face's own line height, as a multiple of its size. */
+private const val TITLE_LINE = 1.26f
 
 /** Collapsed this is a circle, so the height is also the diameter. */
 private val SEARCH_PILL_HEIGHT = 44.dp
@@ -324,6 +344,10 @@ fun GridlinkSearchPill(
      * ellipsised down to "I…". See [GridlinkMessageListScreen].
      */
     onExpandedChange: (Boolean) -> Unit = {},
+    /** What the empty field says it will search. */
+    placeholder: String = stringResource(R.string.search_field_label),
+    /** An open message hides the list this pill belongs to, so back is the message's, not the pill's. */
+    covered: Boolean = false,
 ) {
     val colors = GridlinkTheme.colors
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
@@ -369,7 +393,11 @@ fun GridlinkSearchPill(
     // expanded search is the most recently entered mode on the screen, and back peels modes off
     // innermost-first. The drawer still beats this (it is composed later still), which is right —
     // it is drawn over the top of everything, search included.
-    BackHandler(enabled = expanded) { close() }
+    //
+    // 🔴 Not while [covered]. A message opened from the results was entered AFTER the search, and
+    // winning there folded the search away unseen and left the reader on the message, so back looked
+    // dead and the results were gone once it did work.
+    BackHandler(enabled = expanded && !covered) { close() }
 
     Box(
         modifier = modifier
@@ -421,9 +449,11 @@ fun GridlinkSearchPill(
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (query.isEmpty()) {
                                     Text(
-                                        text = stringResource(R.string.search_field_label),
+                                        text = placeholder,
                                         style = GridlinkType.metadata,
                                         color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 field()

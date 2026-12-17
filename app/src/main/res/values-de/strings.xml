@@ -932,6 +932,8 @@
     <string name="gridlink_full_screen">Vollbild</string>
     <string name="gridlink_exit_full_screen">Vollbild beenden</string>
     <string name="gridlink_search_empty_hint">Versuch es mit weniger oder anderen Wörtern. Die Suche schaut schon in allen Ordnern.</string>
+    <string name="gl_list_search_in">%1$s durchsuchen</string>
+    <string name="gl_list_search_empty_here_hint">Versuch es mit weniger oder anderen Wörtern, oder durchsuche alle Nachrichten.</string>
     <string name="gl_cal_loading">Wird geladen</string>
     <string name="gl_cal_not_synced">So weit nicht synchronisiert</string>
     <plurals name="gl_cal_event_count">

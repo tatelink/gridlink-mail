@@ -125,4 +125,12 @@ class SearchFilterTest {
         assertEquals(true, SearchQuery().isEmpty())
         assertEquals(false, SearchQuery(recipient = "team@masto.top").isEmpty())
     }
+
+    @Test
+    fun `a search of one folder names it and excludes nothing`() {
+        assertEquals(
+            """{"operator":"AND","conditions":[{"text":"invoice"},{"inMailbox":"trash"}]}""",
+            searchFilter(SearchQuery(text = "invoice"), inMailboxId = "trash").toString(),
+        )
+    }
 }

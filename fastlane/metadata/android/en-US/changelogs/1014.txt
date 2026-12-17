@@ -1,0 +1,6 @@
+Gridlink Mail 2.1.11.
+
+- New: search inside one folder, including Deleted Items and Junk. One tap switches to all mail.
+- Fixed: Back from a message opened in search results now returns to the results.
+- Long folder names shrink to fit.
+- Week view stays readable at the largest text size.

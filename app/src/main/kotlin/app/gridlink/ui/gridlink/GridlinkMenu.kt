@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.core.data.settings.GridlinkPreset
@@ -1245,6 +1246,8 @@ internal fun GridlinkPillChoice(
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Capped where the label is somebody's own folder name rather than one of ours. */
+    maxLines: Int = Int.MAX_VALUE,
 ) {
     val colors = GridlinkTheme.colors
     Box(
@@ -1263,6 +1266,8 @@ internal fun GridlinkPillChoice(
             style = GridlinkType.toolbarLabel,
             color = if (active) colors.onAccent else colors.textSecondary,
             textAlign = TextAlign.Center,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

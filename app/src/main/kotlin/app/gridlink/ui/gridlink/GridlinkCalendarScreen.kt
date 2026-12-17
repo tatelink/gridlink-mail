@@ -60,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -1397,6 +1398,9 @@ private const val GRID_END_HOUR = 21
 /** Half a line of the hour label, which sits centred on its gridline and so overhangs it upward. */
 private val HOUR_LABEL_OVERHANG = 6.dp
 
+/** The least air between two day names before they read as one word. */
+private val DAY_HEAD_GAP = 4.dp
+
 /** Below this, an event block drops to a single ellipsised line. See [GridlinkEventBlock]. */
 private val TIGHT_BLOCK_WIDTH = 56.dp
 
@@ -1447,50 +1451,54 @@ private fun GridlinkTimeGrid(
     ) {
         // Day headers, fixed. They must not scroll with the hours: a time grid where the column
         // labels leave the screen is a grid where you no longer know which day you are reading.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = GridlinkSpacing.s8, bottom = GridlinkSpacing.s4),
-        ) {
-            Spacer(Modifier.width(gutter))
-            days.forEach { day ->
-                val isToday = day == today
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = day.format(COLUMN_DAY).uppercase(appLocale),
-                        style = GridlinkType.badge,
-                        color = if (isToday) colors.accent else colors.textSecondary,
-                        maxLines = 1,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(dayNumberDisc() - 4.dp)
-                            .then(
-                                if (isToday) {
-                                    Modifier.background(colors.accent, CircleShape)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
+        BoxWithConstraints {
+            val column = (maxWidth - gutter) / dayCount - DAY_HEAD_GAP
+            val heads = rememberDayColumnHeads(days, column)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = GridlinkSpacing.s8, bottom = GridlinkSpacing.s4),
+            ) {
+                Spacer(Modifier.width(gutter))
+                days.forEachIndexed { index, day ->
+                    val isToday = day == today
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = day.dayOfMonth.toString(),
-                            softWrap = false,
-                            style = GridlinkType.metadata.copy(
-                                fontFeatureSettings = "tnum",
-                                fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                            ),
-                            color = if (isToday) {
-                                colors.onAccent
-                            } else {
-                                colors.textPrimary
-                            },
+                            text = heads[index],
+                            style = GridlinkType.badge,
+                            color = if (isToday) colors.accent else colors.textSecondary,
+                            maxLines = 1,
                         )
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(dayNumberDisc() - 4.dp)
+                                .then(
+                                    if (isToday) {
+                                        Modifier.background(colors.accent, CircleShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = day.dayOfMonth.toString(),
+                                softWrap = false,
+                                style = GridlinkType.metadata.copy(
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                                ),
+                                color = if (isToday) {
+                                    colors.onAccent
+                                } else {
+                                    colors.textPrimary
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1576,6 +1584,18 @@ private fun GridlinkTimeGrid(
                 }
             }
         }
+    }
+}
+
+/** [dayColumnHeads] for columns [width] wide, measured in the type the heads are drawn in. */
+@Composable
+private fun rememberDayColumnHeads(days: List<LocalDate>, width: Dp): List<String> {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val names = days.map { it.format(COLUMN_DAY).uppercase(appLocale) }
+    return remember(names, width, density, measurer) {
+        val room = with(density) { width.toPx() }
+        dayColumnHeads(days, names) { measurer.measure(it, GridlinkType.badge, maxLines = 1).size.width <= room }
     }
 }
 

@@ -132,4 +132,23 @@ interface EmailFtsDao {
             "ORDER BY sortKey DESC LIMIT :limit",
     )
     suspend fun search(match: String, excludedRoles: Collection<String>, limit: Int): List<FtsHit>
+
+    /**
+     * [search] inside one folder, Trash and Junk included: a folder the user is standing in is one
+     * they asked about.
+     *
+     * 🔴 The folder is the cached message's own, and the index row's label only when the message is
+     * no longer cached. Nothing rewrites the label when mail is moved, so on JMAP, where an id
+     * survives a move, the label alone would list a message under the folder it left.
+     */
+    @Query(
+        "SELECT emailId, accountId, mailboxId, threadId, subject, preview, receivedAt, " +
+            "fromName, fromEmail, seen, flagged, hasAttachment " +
+            "FROM email_fts WHERE email_fts MATCH :match AND accountId = :accountId " +
+            "AND COALESCE((SELECT emails.mailboxId FROM emails " +
+            "WHERE emails.accountId = email_fts.accountId AND emails.id = email_fts.emailId), " +
+            "email_fts.mailboxId) = :mailboxId " +
+            "ORDER BY sortKey DESC LIMIT :limit",
+    )
+    suspend fun searchFolder(match: String, accountId: String, mailboxId: String, limit: Int): List<FtsHit>
 }

@@ -937,6 +937,8 @@
     <string name="gridlink_full_screen">Plein écran</string>
     <string name="gridlink_exit_full_screen">Quitter le plein écran</string>
     <string name="gridlink_search_empty_hint">Essayez avec moins de mots ou d\'autres mots. La recherche couvre déjà tous les dossiers.</string>
+    <string name="gl_list_search_in">Rechercher dans %1$s</string>
+    <string name="gl_list_search_empty_here_hint">Essayez avec moins de mots ou d\'autres mots, ou cherchez dans tous les messages.</string>
     <string name="gl_cal_loading">Chargement</string>
     <string name="gl_cal_not_synced">Pas synchronisé aussi loin</string>
     <plurals name="gl_cal_event_count">

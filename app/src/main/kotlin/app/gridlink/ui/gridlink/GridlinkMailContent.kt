@@ -108,7 +108,7 @@ data class GridlinkMailContent(
 )
 
 /**
- * One search, from the account's whole mailbox, as the list draws it.
+ * One search, of the account's whole mailbox or of [folderId] alone, as the list draws it.
  *
  * Transient by design: nothing here is cached, and the repository's own doc says why — a search
  * result is an answer to a question, not mail the account holds. [query] is what the answer is FOR,
@@ -120,6 +120,8 @@ data class GridlinkMailContent(
 data class GridlinkSearchContent(
     /** The trimmed text this answer (or in-flight question) is about. Never blank. */
     val query: String,
+    /** The one folder that was searched, or null for all mail. As much a part of the question as [query]. */
+    val folderId: String? = null,
     /** The hits, newest first, each already wearing the day section its date earns. */
     val results: List<GridlinkMessage> = emptyList(),
     /** True from the keystroke until the server answers: the skeleton draws, not "No results". */

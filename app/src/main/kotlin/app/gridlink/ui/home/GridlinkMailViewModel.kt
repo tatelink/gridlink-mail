@@ -264,8 +264,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     /** The in-flight fetch for the open mailbox, so tapping a second folder abandons the first. */
     private var folderJob: Job? = null
 
-    /** What the search pill currently says, raw. Trimming and debouncing happen in the flow. */
-    private val searchQuery = MutableStateFlow("")
+    /** A search: what to look for, and the one folder to look in, or null for all mail. */
+    private data class SearchAsk(val text: String = "", val folderId: String? = null)
+
+    /** What the search pill currently asks, raw. Trimming and debouncing happen in the flow. */
+    private val searchAsk = MutableStateFlow(SearchAsk())
 
     /**
      * Bumped once per page the header crawl writes into the local index, so a search already on
@@ -328,7 +331,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         folderPrimed.value = false
         // A search is a question asked OF an account. Results from the old one under a pill the
         // new one owns would be mail the new mailbox cannot even open.
-        searchQuery.value = ""
+        searchAsk.value = SearchAsk()
         // Same argument for the quick filters, one step milder: a lit chip carried across would not
         // show the wrong account's mail, it would HIDE the new one's — an inbox that opens missing
         // most of itself because of something the user did in a mailbox they have left.
@@ -617,15 +620,15 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * only thing that lets the screen refuse to draw a stale answer under newer text.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val search: Flow<GridlinkSearchContent?> = searchQuery
-        .map { it.trim() }
+    private val search: Flow<GridlinkSearchContent?> = searchAsk
+        .map { it.copy(text = it.text.trim()) }
         .distinctUntilChanged()
         .flatMapLatest { q ->
-            if (q.isEmpty()) {
+            if (q.text.isEmpty()) {
                 flowOf(null)
             } else {
                 flow {
-                    emit(GridlinkSearchContent(query = q, searching = true))
+                    emit(GridlinkSearchContent(query = q.text, folderId = q.folderId, searching = true))
                     // Leg 1, immediately. `searching` stays true: the server has not answered, and
                     // the screen draws rows under a true `searching` as long as it has any, so this
                     // shows results without ever letting an empty local index flash "No results"
@@ -660,10 +663,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * table would otherwise drop every partial-word hit in silence, under a list still presenting
      * itself as the whole answer.
      */
-    private suspend fun localSearch(q: String): MailSearchResult {
+    private suspend fun localSearch(q: SearchAsk): MailSearchResult {
         val id = accountId.value ?: return MailSearchResult(emptyList(), complete = false)
         return try {
-            MailSearchResult(repo.searchIndex(q, SEARCH_LIMIT).filter { it.accountId == id })
+            MailSearchResult(
+                if (q.folderId == null) {
+                    repo.searchIndex(q.text, SEARCH_LIMIT).filter { it.accountId == id }
+                } else {
+                    repo.searchFolderIndex(q.text, id, q.folderId, SEARCH_LIMIT)
+                },
+            )
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -673,12 +682,17 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /** The server leg. Failures come back as a value, never a throw. */
-    private suspend fun serverSearch(q: String): MailSearchResult {
+    private suspend fun serverSearch(q: SearchAsk): MailSearchResult {
         val id = accountId.value
         val credentials = id?.let { store.credentials(it) }
             ?: return MailSearchResult(emptyList(), complete = false)
         return try {
-            repo.search(credentials, SearchQuery(text = q), SEARCH_LIMIT)
+            val query = SearchQuery(text = q.text)
+            if (q.folderId == null) {
+                repo.search(credentials, query, SEARCH_LIMIT)
+            } else {
+                repo.searchFolder(credentials, q.folderId, query, SEARCH_LIMIT)
+            }
         } catch (c: CancellationException) {
             // The user kept typing. The replacement emission is already on its way.
             throw c
@@ -696,7 +710,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * error message over a list of real hits would be telling the user the answer they are reading
      * does not exist.
      */
-    private fun merged(q: String, local: MailSearchResult, server: MailSearchResult): GridlinkSearchContent {
+    private fun merged(q: SearchAsk, local: MailSearchResult, server: MailSearchResult): GridlinkSearchContent {
         // Local first so a hit both legs found keeps the local row, whose fields come from the
         // cache; then newest-first across the union, or a server hit from last year would sit above
         // a local hit from this morning inside the same day heading.
@@ -734,7 +748,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
 
     /** [emails] as a search answer, each hit wearing the day heading its own date earns. */
     private fun answer(
-        q: String,
+        q: SearchAsk,
         emails: List<Email>,
         searching: Boolean,
         complete: Boolean,
@@ -743,7 +757,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         return GridlinkSearchContent(
-            query = q,
+            query = q.text,
+            folderId = q.folderId,
             // The section is re-stated for [folderMail]'s reason: the mapper marks no-reply
             // senders AUTOMATED for the inbox bundle, and a results list has no bundle row to
             // put them in. Every hit gets the day heading its date earns.
@@ -758,14 +773,14 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /**
-     * Report what the search pill says, on every keystroke, and make sure the index the local leg
-     * reads is worth reading.
+     * Report what the search pill says, on every keystroke, and which folder it is asked of (null
+     * for all mail), and make sure the index the local leg reads is worth reading.
      *
      * The pacing lives in the flow above, so the reporting half is deliberately dumb: no trimming,
      * no comparison, no scheduling.
      */
-    fun search(query: String) {
-        searchQuery.value = query
+    fun search(query: String, folderId: String? = null) {
+        searchAsk.value = SearchAsk(query, folderId)
         if (query.isNotBlank()) startSearchIndexing()
     }
 

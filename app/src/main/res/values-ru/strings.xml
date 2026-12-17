@@ -941,6 +941,8 @@
     <string name="gridlink_full_screen">Во весь экран</string>
     <string name="gridlink_exit_full_screen">Выйти из полноэкранного режима</string>
     <string name="gridlink_search_empty_hint">Попробуйте меньше слов или другие слова. Поиск уже идёт по всем папкам.</string>
+    <string name="gl_list_search_in">Поиск: %1$s</string>
+    <string name="gl_list_search_empty_here_hint">Попробуйте меньше слов или другие слова либо ищите во всей почте.</string>
     <string name="gl_cal_loading">Загрузка</string>
     <string name="gl_cal_not_synced">Так далеко не синхронизировано</string>
     <plurals name="gl_cal_event_count">

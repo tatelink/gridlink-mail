@@ -9,6 +9,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
@@ -57,6 +58,7 @@ class GridlinkMessageListScreenTest {
     private val queries = mutableListOf<String>()
     private val toggledThreads = mutableListOf<String>()
     private val snoozed = mutableListOf<String>()
+    private val askedFolders = mutableListOf<String?>()
     private var composed = 0
 
     /** The host's copy of the selection, fed back in: the list never owns it. */
@@ -96,7 +98,10 @@ class GridlinkMessageListScreenTest {
                     },
                     onToggleThread = { toggledThreads += it },
                     initialSearchExpanded = initialSearchExpanded,
-                    onSearchQuery = { queries += it },
+                    onSearchQuery = { query, folderId ->
+                        queries += query
+                        askedFolders += folderId
+                    },
                     onFilter = { filters += it },
                     initialFilter = initialFilter,
                     initiallyEmpty = initiallyEmpty,
@@ -437,6 +442,25 @@ class GridlinkMessageListScreenTest {
         // The supplier has not answered THIS query yet, so nothing is claimed.
         rule.onNodeWithContentDescription("Loading mail").assertExists()
         rule.onNodeWithText("No results for “zz”").assertDoesNotExist()
+    }
+
+    @Test
+    fun search_startsInAllMail_andTheSwitchNarrowsItToTheInbox() {
+        val inboxId = GridlinkSampleTree.mailboxes.first { it.role == GridlinkFolderRole.INBOX }.id
+        val everywhere = mail.copy(search = GridlinkSearchContent(query = "zz", results = emptyList()))
+        show(mail = everywhere, initialSearchExpanded = true)
+        rule.onNodeWithText("Search mail").performTextInput("zz")
+        rule.waitForIdle()
+        assertEquals(null, askedFolders.last())
+        rule.onNodeWithText("No results for “zz”").assertExists()
+
+        rule.onNode(hasTextExactly("Inbox") and hasClickAction() and hasAnySibling(hasText("All mail")))
+            .performClick()
+        rule.waitForIdle()
+        assertEquals("zz" to inboxId, queries.last() to askedFolders.last())
+        // The answer on hand was for all mail, so it is not an answer to this question.
+        rule.onNodeWithText("No results for “zz”").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Loading mail").assertExists()
     }
 
     @Test

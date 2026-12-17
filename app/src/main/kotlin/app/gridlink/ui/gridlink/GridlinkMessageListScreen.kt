@@ -259,14 +259,15 @@ fun GridlinkMessageListScreen(
     /** Screen-capture hook: opens with the search pill already unfolded. */
     initialSearchExpanded: Boolean = false,
     /**
-     * What the pill says, reported upward on every keystroke.
+     * What the pill says, reported upward on every keystroke, with the one folder to look in or
+     * null for all mail.
      *
      * Whoever supplies [mail] answers through [GridlinkMailContent.search]; this screen never asks
      * the server anything itself. The default no-op is the sample's whole wiring: with [mail] null
      * the fixtures are filtered locally below, which is honest there and only there, because the
      * fixtures ARE the whole mailbox.
      */
-    onSearchQuery: (String) -> Unit = {},
+    onSearchQuery: (query: String, folderId: String?) -> Unit = { _, _ -> },
     /**
      * Which quick filters are lit, reported upward on every tap.
      *
@@ -426,6 +427,8 @@ fun GridlinkMessageListScreen(
      * Defaults to a no-op, so over the sample the rows still leave and nothing is written.
      */
     onMove: (Set<String>, String) -> Unit = { _, _ -> },
+    /** An open message is drawn over this list. See [GridlinkSearchPill]. */
+    covered: Boolean = false,
 ) {
     var bundleExpanded by rememberSaveable(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     // The pill's text. What it searches is [mail]'s null test, like everything else on this screen:
@@ -433,10 +436,17 @@ fun GridlinkMessageListScreen(
     // [GridlinkMailContent.search] — filtering the visible page client-side would quietly search a
     // subset and look like it searched everything — while the sample filters its own fixtures.
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // All mail until told otherwise: from the inbox, "where is that message" is usually asked about
+    // mail that has left it.
+    var searchHere by rememberSaveable { mutableStateOf(false) }
+    // Null where the switch would mean nothing: over the sample, and over several accounts' inboxes.
+    val inboxId = folders.firstOrNull { it.role == GridlinkFolderRole.INBOX }?.id
+        ?.takeIf { mail != null && LocalGridlinkChrome.current.config.unifiedInbox?.active != true }
+    val searchFolderId = inboxId.takeIf { searchHere }
     // Process death restores the text, but nobody upstream heard it typed, so the restored screen
     // would otherwise sit on a query with no answer coming. Harmless when there is no upstream.
     LaunchedEffect(Unit) {
-        if (searchQuery.isNotBlank()) onSearchQuery(searchQuery)
+        if (searchQuery.isNotBlank()) onSearchQuery(searchQuery, searchFolderId)
     }
     // The lit chips, saved and re-reported on the way back in. See [rememberGridlinkFilter].
     var filter by rememberGridlinkFilter(initialFilter, onFilter)
@@ -1002,10 +1012,15 @@ fun GridlinkMessageListScreen(
                     query = searchQuery,
                     onQueryChange = {
                         searchQuery = it
-                        onSearchQuery(it)
+                        onSearchQuery(it, searchFolderId)
                     },
                     initiallyExpanded = initialSearchExpanded,
-                    onExpandedChange = { searchOpen = it },
+                    onExpandedChange = {
+                        searchOpen = it
+                        // The next search starts where the first one did.
+                        if (!it) searchHere = false
+                    },
+                    covered = covered,
                 )
             }
         },
@@ -1032,7 +1047,7 @@ fun GridlinkMessageListScreen(
                 // more specific request, so it wins and the query goes.
                 if (searchQuery.isNotEmpty()) {
                     searchQuery = ""
-                    onSearchQuery("")
+                    onSearchQuery("", null)
                 }
                 // A filter can hide a ticked row, and a toolbar that then archives eleven
                 // messages of which the user can see four is the worst outcome on this screen.
@@ -1147,6 +1162,12 @@ fun GridlinkMessageListScreen(
                     },
                     gutter = gutter,
                     currentId = currentId,
+                    scope = inboxId?.let { id ->
+                        GridlinkSearchScope(id, stringResource(R.string.folder_inbox), searchHere) { here ->
+                            searchHere = here
+                            onSearchQuery(searchQuery, id.takeIf { here })
+                        }
+                    },
                     // Not [onRowTap]: its local mark-read edits the inbox copies, and a hit from
                     // elsewhere in the account is not in them. The results list clears its own
                     // dot, and the durable mark-read rides on the open, as it always does.
@@ -1592,6 +1613,63 @@ private fun gridlinkSampleSearch(
     },
 )
 
+/** The switch over a search's results: the folder the search was opened in, or all mail. */
+@Immutable
+internal data class GridlinkSearchScope(
+    val folderId: String,
+    val folderName: String,
+    /** True while only [folderId] is being searched. */
+    val here: Boolean,
+    val onChange: (here: Boolean) -> Unit,
+)
+
+/**
+ * A search's results under the switch that says where they came from. The switch stays up over every
+ * state of the answer, "No results" above all: that is when looking everywhere is the next thing to
+ * try.
+ */
+@Composable
+internal fun GridlinkSearchResults(
+    query: String,
+    search: GridlinkSearchContent?,
+    gutter: Dp,
+    currentId: String?,
+    scope: GridlinkSearchScope?,
+    onOpenMessage: (GridlinkMessage) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        if (scope != null) {
+            GridlinkPillTrack(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = GridlinkSpacing.s16)
+                    .padding(top = GridlinkSpacing.s12),
+            ) {
+                val choices = listOf(scope.folderName to true, stringResource(R.string.folder_all) to false)
+                choices.forEach { (label, here) ->
+                    GridlinkPillChoice(
+                        label = label,
+                        active = scope.here == here,
+                        onClick = { scope.onChange(here) },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            GridlinkSearchAnswer(
+                query = query,
+                folderId = scope?.run { folderId.takeIf { here } },
+                search = search,
+                gutter = gutter,
+                currentId = currentId,
+                onOpenMessage = onOpenMessage,
+            )
+        }
+    }
+}
+
 /**
  * What draws in the list panel while the pill has text: the answer, or the truthful state of not
  * having one yet.
@@ -1608,8 +1686,9 @@ private fun gridlinkSampleSearch(
  * exit choreography over a list that a newer answer can replace wholesale at any emission.
  */
 @Composable
-private fun GridlinkSearchResults(
+private fun GridlinkSearchAnswer(
     query: String,
+    folderId: String?,
     search: GridlinkSearchContent?,
     gutter: Dp,
     currentId: String?,
@@ -1621,7 +1700,7 @@ private fun GridlinkSearchResults(
     // themselves again when the window regains focus on Back. Clearing focus is what stops that.
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val current = search?.takeIf { it.query == query }
+    val current = search?.takeIf { it.query == query && it.folderId == folderId }
     // Rows as soon as there are any, even while the answer is still being assembled. The local
     // index answers within a frame and the server takes as long as the network takes, so waiting
     // for `searching` to clear would put a skeleton over hits this phone already had. An answer
@@ -1645,7 +1724,9 @@ private fun GridlinkSearchResults(
         GridlinkSearchEmpty(
             icon = Icons.Outlined.SearchOff,
             title = stringResource(R.string.gl_list_search_no_results, query),
-            subline = stringResource(R.string.gridlink_search_empty_hint),
+            subline = stringResource(
+                if (folderId == null) R.string.gridlink_search_empty_hint else R.string.gl_list_search_empty_here_hint,
+            ),
         )
         return
     }

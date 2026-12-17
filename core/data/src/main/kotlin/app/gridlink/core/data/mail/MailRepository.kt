@@ -1798,6 +1798,18 @@ class MailRepository(
         return emailFtsDao.search(match, NOT_SEARCHED_ROLES, limit).map { it.toEmail() }
     }
 
+    /** [searchIndex] inside one folder of one account. See [EmailFtsDao.searchFolder]. */
+    suspend fun searchFolderIndex(
+        query: String,
+        accountId: String,
+        mailboxId: String,
+        limit: Int = LOCAL_SEARCH_LIMIT,
+    ): List<Email> {
+        val match = ftsMatch(query) ?: return emptyList()
+        return emailFtsDao.searchFolder(match, accountId, mailboxId, limit)
+            .map { it.toEmail().copy(mailboxId = mailboxId) }
+    }
+
     /** Build an FTS4 MATCH expression: each word becomes a prefix term, AND-combined ("eco* log*"). */
     private fun ftsMatch(query: String): String? {
         val tokens = query.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotBlank() }
@@ -4446,6 +4458,53 @@ class MailRepository(
             }.awaitAll()
         }
         return mergeAccountSearches(perAccount, limit)
+    }
+
+    /**
+     * [search] inside one folder. Trash and Junk are searched like any other here: they are left
+     * out of an account-wide search as noise, and are the whole point of one opened inside them.
+     *
+     * The scope is the folder that was asked for and never a cached folder list, so nothing but the
+     * cap or a folder that would not answer keeps this from being a total.
+     */
+    suspend fun searchFolder(
+        credentials: AccountCredentials,
+        mailboxId: String,
+        query: SearchQuery,
+        limit: Int = 50,
+    ): MailSearchResult {
+        if (query.isEmpty()) return MailSearchResult(emptyList())
+        if (credentials.protocol == MailProtocol.IMAP) {
+            val hits = imap.search(
+                credentials,
+                listOf(mailboxId),
+                query.toImapCriteria(),
+                query.requiresLocalScan(),
+                limit,
+            )
+            return MailSearchResult(
+                emails = hits.messages.map { it.toEmail() },
+                complete = searchAnswerIsTotal(
+                    scopeCoversAccount = true,
+                    scanComplete = hits.complete,
+                    found = hits.messages.size,
+                    limit = limit,
+                ),
+            )
+        }
+        val ctx = connect(credentials)
+        val hits = client.searchEmails(ctx.session, ctx.accountId, query, limit, ctx.auth, inMailboxId = mailboxId)
+        val matched = hits.matchedIds
+        return MailSearchResult(
+            // Filed here whatever else they are filed in, so an action on a hit acts on this folder.
+            emails = hits.emails.map { it.copy(mailboxId = mailboxId) },
+            complete = searchAnswerIsTotal(
+                scopeCoversAccount = true,
+                scanComplete = matched != null && hits.emails.size >= matched,
+                found = matched ?: hits.emails.size,
+                limit = limit,
+            ),
+        )
     }
 
     /** Fetch an email (with body) without marking it read — used to build replies/forwards. */
