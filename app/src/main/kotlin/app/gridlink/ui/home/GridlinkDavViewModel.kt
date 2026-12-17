@@ -33,6 +33,7 @@ import app.gridlink.ui.gridlink.GridlinkContactWriter
 import app.gridlink.ui.gridlink.GridlinkDavMapping
 import app.gridlink.ui.gridlink.GridlinkEvent
 import app.gridlink.ui.gridlink.GridlinkEventEditScope
+import app.gridlink.ui.gridlink.GridlinkUndoEventDelete
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,6 +109,48 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
     private val calendarError = MutableStateFlow<String?>(null)
 
     private val contactsError = MutableStateFlow<String?>(null)
+
+    /** Event deletes waiting out their undo bar. On the app's scope, so closing the screen finishes one. */
+    private val eventDeletes = HeldEventDeletes(
+        scope = application.container.appScope,
+        send = { held ->
+            val outcome = if (held.day == null) {
+                repo.deleteEvent(held.accountId, held.href)
+            } else {
+                repo.excludeOccurrence(held.accountId, held.href, held.day)
+            }
+            outcome.error
+        },
+        onRefused = { reason ->
+            Log.w(TAG, "delete event failed: $reason")
+            withContext(Dispatchers.Main) {
+                val said = text(R.string.gl_vm_event_delete_failed, reason)
+                Toast.makeText(getApplication(), said, Toast.LENGTH_LONG).show()
+            }
+        },
+    )
+
+    /** The event delete on offer to undo, or null. */
+    val undoableEventDelete: StateFlow<GridlinkUndoEventDelete?> = eventDeletes.offer
+
+    /** Take [event] off the calendar now, and off the server once the undo bar has run out. */
+    fun deleteEvent(event: GridlinkEvent, scope: GridlinkEventEditScope) {
+        val id = accountId.value ?: return
+        val (href, day) = GridlinkDavMapping.eventEdit(event.handle)
+        if (href.isBlank()) return
+        val only = day.takeIf { event.repeating && scope == GridlinkEventEditScope.THIS_EVENT }
+        eventDeletes.hold(HeldEventDelete(accountId = id, href = href, day = only))
+    }
+
+    /** Put the held event back. Nothing was sent, so there is nothing to ask the server for. */
+    fun undoEventDelete() = eventDeletes.undo()
+
+    /** Send the held delete, if there is one. Safe to call twice. */
+    fun commitEventDelete() = eventDeletes.commit()
+
+    override fun onCleared() {
+        eventDeletes.commit()
+    }
 
     /**
      * Point both tabs at [id], or leave them where they are.
@@ -187,9 +230,20 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
      * (nothing should produce one, but the field is nullable) stays: hiding is opt-in per calendar,
      * and an event nobody can switch back on must not vanish.
      */
-    private val shown: Flow<CalendarFrame> = combine(occurrences, calendarList) { list, calendars ->
+    private val shown: Flow<CalendarFrame> = combine(
+        occurrences,
+        calendarList,
+        eventDeletes.hidden,
+        accountId,
+    ) { list, calendars, deleting, id ->
         val hidden = calendars.filterNot { it.visible }.map { it.id }.toSet()
-        CalendarFrame(list.filter { it.calendarUrl == null || it.calendarUrl !in hidden }, calendars)
+        CalendarFrame(
+            list.filter { occurrence ->
+                (occurrence.calendarUrl == null || occurrence.calendarUrl !in hidden) &&
+                    deleting.none { it.covers(id, occurrence) }
+            },
+            calendars,
+        )
     }
 
     /** The Calendar tab, as [app.gridlink.ui.gridlink.GridlinkRoot] takes it. */

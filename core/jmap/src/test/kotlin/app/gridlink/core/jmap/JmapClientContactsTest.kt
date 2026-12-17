@@ -322,6 +322,11 @@ class JmapClientContactsTest {
         }
     }
 
+    @Test fun destroyContactCard_isDoneWhenTheServerNoLongerHasIt() = runBlocking {
+        server.enqueue(MockResponse().setBody(DESTROY_REFUSED_JSON.replace("forbidden", "notFound")))
+        client.destroyContactCard(contactsSession(), "d", "card9", BasicAuth("u", "p"))
+    }
+
     private companion object {
         val DESTROY_JSON = """
             {"methodResponses":[["ContactCard/set",{"accountId":"d","destroyed":["card9"]},"cs0"]]}

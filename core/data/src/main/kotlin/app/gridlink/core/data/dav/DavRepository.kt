@@ -556,22 +556,23 @@ class DavRepository(
         if (accountStore.account(accountId)?.syncSelection?.calendar != true) {
             return DavSyncOutcome.skipped()
         }
-        val jmapClient = jmap
-        if (jmapClient != null) {
-            val access = access(accountId)
-            if (access is Access.Ready) {
-                jmapCalendars(access.server, access.dav)?.let { (session, jmapAccountId) ->
-                    return syncCalendarsOverJmap(
-                        accountId = accountId,
-                        jmapClient = jmapClient,
-                        session = session,
-                        jmapAccountId = jmapAccountId,
-                        auth = BasicAuth(access.dav.username, access.dav.password),
-                    )
-                }
-            }
-        }
-        return sync(accountId, DavKind.CALENDAR)
+        val outcome = syncCalendarsOverJmapIfOffered(accountId) ?: sync(accountId, DavKind.CALENDAR)
+        if (outcome.error != null) return outcome
+        return outcome.copy(itemsRemoved = outcome.itemsRemoved + dropForgottenEvents(accountId))
+    }
+
+    /** One calendar sync over JMAP, or null when this account's server does not do calendars there. */
+    private suspend fun syncCalendarsOverJmapIfOffered(accountId: String): DavSyncOutcome? {
+        val jmapClient = jmap ?: return null
+        val access = access(accountId) as? Access.Ready ?: return null
+        val (session, jmapAccountId) = jmapCalendars(access.server, access.dav) ?: return null
+        return syncCalendarsOverJmap(
+            accountId = accountId,
+            jmapClient = jmapClient,
+            session = session,
+            jmapAccountId = jmapAccountId,
+            auth = BasicAuth(access.dav.username, access.dav.password),
+        )
     }
 
     /**
@@ -587,22 +588,23 @@ class DavRepository(
         if (accountStore.account(accountId)?.syncSelection?.contacts != true) {
             return DavSyncOutcome.skipped()
         }
-        val jmapClient = jmap
-        if (jmapClient != null) {
-            val access = access(accountId)
-            if (access is Access.Ready) {
-                jmapContacts(access.server, access.dav)?.let { (session, jmapAccountId) ->
-                    return syncContactsOverJmap(
-                        accountId = accountId,
-                        jmapClient = jmapClient,
-                        session = session,
-                        jmapAccountId = jmapAccountId,
-                        auth = BasicAuth(access.dav.username, access.dav.password),
-                    )
-                }
-            }
-        }
-        return sync(accountId, DavKind.ADDRESS_BOOK)
+        val outcome = syncContactsOverJmapIfOffered(accountId) ?: sync(accountId, DavKind.ADDRESS_BOOK)
+        if (outcome.error != null) return outcome
+        return outcome.copy(itemsRemoved = outcome.itemsRemoved + dropForgottenContacts(accountId))
+    }
+
+    /** One contacts sync over JMAP, or null when this account's server does not do contacts there. */
+    private suspend fun syncContactsOverJmapIfOffered(accountId: String): DavSyncOutcome? {
+        val jmapClient = jmap ?: return null
+        val access = access(accountId) as? Access.Ready ?: return null
+        val (session, jmapAccountId) = jmapContacts(access.server, access.dav) ?: return null
+        return syncContactsOverJmap(
+            accountId = accountId,
+            jmapClient = jmapClient,
+            session = session,
+            jmapAccountId = jmapAccountId,
+            auth = BasicAuth(access.dav.username, access.dav.password),
+        )
     }
 
     // ---- Writes ------------------------------------------------------------------------------
@@ -704,7 +706,7 @@ class DavRepository(
             )
             return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
                 client.createCalendarEvent(session, jmapAccountId, event, auth)
-            }
+            }.savedIn(accountId, DavCollectionEntity.KIND_CALENDAR)
         }
 
         val ics = ICalendar.buildEvent(
@@ -739,7 +741,7 @@ class DavRepository(
         }
         eventDao.deleteForFile(accountId, written.href, DavMappers.hrefPrefix(written.href))
         eventDao.upsertAll(rows)
-        return DavWriteOutcome(href = written.href)
+        return DavWriteOutcome(href = written.href).savedIn(accountId, DavCollectionEntity.KIND_CALENDAR)
     }
 
     /**
@@ -907,7 +909,12 @@ class DavRepository(
             )
             if (patch.isEmpty()) return DavWriteOutcome(href = href)
             return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
-                client.updateCalendarEvent(session, jmapAccountId, remoteId, patch, auth)
+                val write = if (instanceKey == null) {
+                    patch
+                } else {
+                    JsCalendarWrite.fitOverrides(patch, client.overridesOf(session, jmapAccountId, remoteId, auth))
+                }
+                client.updateCalendarEvent(session, jmapAccountId, remoteId, write, auth)
                 remoteId
             }
         }
@@ -1095,7 +1102,11 @@ class DavRepository(
         val remoteId = row.remoteId
         if (remoteId != null) {
             return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
-                client.updateCalendarEvent(session, jmapAccountId, remoteId, JsCalendarWrite.exclude(instance), auth)
+                val write = JsCalendarWrite.fitOverrides(
+                    JsCalendarWrite.exclude(instance),
+                    client.overridesOf(session, jmapAccountId, remoteId, auth),
+                )
+                client.updateCalendarEvent(session, jmapAccountId, remoteId, write, auth)
                 remoteId
             }
         }
@@ -1396,6 +1407,7 @@ class DavRepository(
                 // session is already in hand here, so this costs one `ContactCard/get` rather than
                 // the full CardDAV resync this path used to need to find the new row.
                 return cacheWrittenCard(accountId, jmap, session, jmapAccountId, auth, cardId)
+                    .savedIn(accountId, DavCollectionEntity.KIND_CONTACTS)
             }
         }
 
@@ -1410,6 +1422,7 @@ class DavRepository(
             return DavWriteOutcome(error = describe(e))
         }
         return cacheUploadedContact(accountId, target, written, vcf)
+            .savedIn(accountId, DavCollectionEntity.KIND_CONTACTS)
     }
 
     /**
@@ -1673,6 +1686,70 @@ class DavRepository(
         return outcome
     }
 
+    /** Events saved here and deleted elsewhere before this sync. See [AccountStore.savedSinceSync]. */
+    private suspend fun dropForgottenEvents(accountId: String): Int = dropForgotten(
+        accountId = accountId,
+        kindKey = DavCollectionEntity.KIND_CALENDAR,
+        find = { href -> eventDao.byHref(accountId, href)?.let { SavedItem(href, it.collectionUrl, it.remoteId) } },
+        existsOverJmap = { access, id ->
+            jmapCalendars(access.server, access.dav)?.let { (session, jmapAccountId) ->
+                val auth = BasicAuth(access.dav.username, access.dav.password)
+                jmap!!.getCalendarEvents(session, jmapAccountId, listOf(id), auth).isNotEmpty()
+            }
+        },
+        drop = { href -> eventDao.deleteForFile(accountId, href, DavMappers.hrefPrefix(href)) },
+    )
+
+    /** [dropForgottenEvents] for contacts. */
+    private suspend fun dropForgottenContacts(accountId: String): Int = dropForgotten(
+        accountId = accountId,
+        kindKey = DavCollectionEntity.KIND_CONTACTS,
+        find = { href -> contactDao.byHref(accountId, href)?.let { SavedItem(href, it.collectionUrl, it.remoteId) } },
+        existsOverJmap = { access, id ->
+            jmapContacts(access.server, access.dav)?.let { (session, jmapAccountId) ->
+                val auth = BasicAuth(access.dav.username, access.dav.password)
+                jmap!!.getContactCards(session, jmapAccountId, listOf(id), auth).isNotEmpty()
+            }
+        },
+        drop = { href -> contactDao.deleteForFile(accountId, href, DavMappers.hrefPrefix(href)) },
+    )
+
+    /**
+     * Ask the server about each item this phone saved since the last sync, and drop the ones it no
+     * longer has.
+     *
+     * An item created and deleted between two syncs is left out of the second one's answer, over
+     * JMAP and CalDAV alike (measured on Stalwart 2026-12-16), because from the server's side
+     * nothing changed. The phone that created it already shows it, so without this it would show it
+     * for good. Normally there is nothing saved and this asks nothing.
+     */
+    private suspend fun dropForgotten(
+        accountId: String,
+        kindKey: String,
+        find: suspend (String) -> SavedItem?,
+        existsOverJmap: suspend (Access.Ready, String) -> Boolean?,
+        drop: suspend (String) -> Unit,
+    ): Int {
+        val saved = accountStore.savedSinceSync(accountId, kindKey)
+        if (saved.isEmpty()) return 0
+        val access = access(accountId) as? Access.Ready ?: return 0
+        val checked = checkSavedItems(saved.mapNotNull { find(it) }) { item ->
+            if (item.remoteId != null) {
+                existsOverJmap(access, item.remoteId)
+            } else {
+                !client.isGone(item.collectionUrl, item.href, access.dav)
+            }
+        }
+        checked.gone.forEach { drop(it) }
+        accountStore.forgetSaved(accountId, kindKey, saved - checked.unanswered)
+        return checked.gone.size
+    }
+
+    /** Remember a successful create, so the next sync asks about it. See [dropForgotten]. */
+    private fun DavWriteOutcome.savedIn(accountId: String, kindKey: String): DavWriteOutcome = also {
+        if (it.succeeded && it.href != null) accountStore.rememberSaved(accountId, kindKey, it.href)
+    }
+
     /** The calendar half of a JMAP sync: which methods to call and which table to fill. */
     private fun calendarOps(
         accountId: String,
@@ -1805,6 +1882,15 @@ class DavRepository(
     private suspend fun forgetJmapEvent(accountId: String, eventId: String) {
         eventDao.deleteByRemoteId(accountId, eventId)
     }
+
+    /** The one-day changes [eventId] has on the server now. Read fresh: see [JsCalendarWrite.fitOverrides]. */
+    private suspend fun JmapClient.overridesOf(
+        session: JmapSession,
+        jmapAccountId: String,
+        eventId: String,
+        auth: BasicAuth,
+    ): Map<String, JsonObject> =
+        getCalendarEvents(session, jmapAccountId, listOf(eventId), auth).firstOrNull()?.recurrenceOverrides.orEmpty()
 
     /**
      * Run one calendar write over JMAP, then re-cache the event the server ended up holding.

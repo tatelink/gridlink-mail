@@ -18,6 +18,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.gridlink.EmailOpenTarget
@@ -44,6 +46,7 @@ import app.gridlink.ui.gridlink.GridlinkSyncAction
 import app.gridlink.ui.gridlink.GridlinkSyncState
 import app.gridlink.ui.gridlink.GridlinkUnifiedInbox
 import app.gridlink.ui.gridlink.LocalGridlinkChrome
+import app.gridlink.ui.gridlink.findActivity
 import app.gridlink.ui.gridlink.gridlinkTypedRecipient
 import app.gridlink.ui.gridlink.toGridlinkPalette
 import app.gridlink.ui.gridlink.toModeOverride
@@ -454,6 +457,14 @@ fun GridlinkHomeHost(
         if (picked != null && event != null) davViewModel.attachFile(event, picked)
     }
 
+    // Leaving the app ends the offer to undo, so a held calendar delete goes out now rather than
+    // being lost if the process is stopped in the background. Not for a rotation or a fold, which
+    // also stop the activity but have the undo bar back a moment later.
+    val activity = LocalContext.current.findActivity()
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (activity?.isChangingConfigurations != true) davViewModel.commitEventDelete()
+    }
+
     GridlinkApp(
         initialModeOverride = appearance.palette.toModeOverride(),
         initialPreset = appearance.preset,
@@ -529,6 +540,10 @@ fun GridlinkHomeHost(
                 attachLauncher.launch(arrayOf("*/*"))
             },
             onRemoveEventAttachment = davViewModel::removeAttachment,
+            onDeleteEvent = davViewModel::deleteEvent,
+            undoEventDelete = davViewModel.undoableEventDelete.collectAsStateWithLifecycle().value,
+            onUndoEventDelete = davViewModel::undoEventDelete,
+            onUndoEventDeleteExpired = davViewModel::commitEventDelete,
             scheduled = scheduled,
             onCancelScheduled = viewModel::cancelScheduled,
             snoozed = snoozed,

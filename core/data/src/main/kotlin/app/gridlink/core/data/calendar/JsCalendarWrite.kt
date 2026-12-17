@@ -78,8 +78,9 @@ object JsCalendarWrite {
      *
      * [instance] non-null writes into that occurrence's override instead of the master, which is
      * how "this event only" is said in JSCalendar: the pointer becomes
-     * `recurrenceOverrides/<the occurrence's own start>/title`, the rule is never mentioned, and a
-     * server with no override for that day creates one. It is the same edit
+     * `recurrenceOverrides/<the occurrence's own start>/title`, and the rule is never mentioned.
+     * Such a pointer only works on a day that already has an override, so it has to go through
+     * [fitOverrides] before it is sent. It is the same edit
      * [ICalendar.detachOccurrence] spells as a second VEVENT with a RECURRENCE-ID.
      *
      * A cleared field is [JsonNull], which is how a patch says "remove this property"; omitting it
@@ -101,7 +102,7 @@ object JsCalendarWrite {
         /** The new RRULE text when [EventField.RECURRENCE] is touched; null or blank ends the rule. */
         rrule: String? = null,
     ): Map<String, JsonElement> {
-        val prefix = instance?.let { "recurrenceOverrides/${pointerEscape(it.stamp())}/" }.orEmpty()
+        val prefix = instance?.let { "$OVERRIDES${pointerEscape(it.stamp())}/" }.orEmpty()
         val patch = LinkedHashMap<String, JsonElement>()
         fun set(property: String, value: JsonElement) = patch.put(prefix + property, value)
 
@@ -146,9 +147,39 @@ object JsCalendarWrite {
      * standing beside the exclusion.
      */
     fun exclude(instance: LocalDateTime): Map<String, JsonElement> = mapOf(
-        "recurrenceOverrides/${pointerEscape(instance.stamp())}" to
+        "$OVERRIDES${pointerEscape(instance.stamp())}" to
             JsonObject(mapOf("excluded" to JsonPrimitive(true))),
     )
+
+    /**
+     * [patch] with its one-occurrence pointers rewritten so that each points INTO something the
+     * event has: [existing] is the overrides the server holds for it now.
+     *
+     * 🔴 RFC 8620 §5.3: every part of a pointer but the last must already exist. A series nobody has
+     * changed a day of has no `recurrenceOverrides` at all, so writing one day into it by pointer is
+     * refused ("Patch operation failed.", Stalwart, 2026-12-16), and that is the ordinary series.
+     * The whole map is written when there is none, the day's whole override when only that day is
+     * missing, and otherwise the pointers stand. Never the whole map over an existing one, which
+     * would throw away the other days' changes.
+     */
+    fun fitOverrides(
+        patch: Map<String, JsonElement>,
+        existing: Map<String, JsonObject>,
+    ): Map<String, JsonElement> {
+        val (inside, rest) = patch.entries.partition { it.key.startsWith(OVERRIDES) }
+        val day = inside.firstOrNull()?.key?.removePrefix(OVERRIDES)?.substringBefore('/') ?: return patch
+        if (day in existing) return patch
+        val whole = inside.singleOrNull { it.key == OVERRIDES + day }?.value
+            ?: JsonObject(inside.associate { it.key.removePrefix("$OVERRIDES$day/") to it.value })
+        val written = if (existing.isEmpty()) {
+            OVERRIDES.removeSuffix("/") to JsonObject(mapOf(day to whole))
+        } else {
+            OVERRIDES + day to whole
+        }
+        return rest.associate { it.key to it.value } + written
+    }
+
+    private const val OVERRIDES = "recurrenceOverrides/"
 
     /**
      * An `RRULE` line's value as the JSCalendar object that means the same thing, or null when the

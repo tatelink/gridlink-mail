@@ -113,6 +113,7 @@ class GridlinkEventScreenTest {
         event: GridlinkEvent = event(),
         book: GridlinkBook? = liveBook(events = listOf(event)),
         onEdit: ((GridlinkEvent) -> Unit)? = null,
+        onDelete: ((GridlinkEvent) -> Unit)? = null,
         onOpenAttachment: ((GridlinkAttachment) -> Unit)? = null,
         attachmentsSupported: (suspend (GridlinkEvent) -> Boolean)? = null,
         onAttachFile: ((GridlinkEvent) -> Unit)? = null,
@@ -129,6 +130,7 @@ class GridlinkEventScreenTest {
                         onOpenMessage = { openedMessages += it },
                         onOpenEvent = { openedEvents += it },
                         onEdit = onEdit,
+                        onDelete = onDelete,
                         onOpenAttachment = onOpenAttachment,
                         attachmentsSupported = attachmentsSupported,
                         onAttachFile = onAttachFile,
@@ -152,6 +154,7 @@ class GridlinkEventScreenTest {
         rule.onNodeWithText("1 PM – 4 PM · 3 hr").assertExists()
         // No writer, so no Edit; Copy and Share are real everywhere.
         rule.onAllNodesWithText("Edit").assertCountEquals(0)
+        rule.onAllNodesWithText("Delete").assertCountEquals(0)
         rule.onNodeWithText("Copy").assertExists()
         rule.onNodeWithText("Share").assertExists()
 
@@ -180,6 +183,16 @@ class GridlinkEventScreenTest {
         rule.onNodeWithText("Edit").performClick()
         assertEquals(listOf(appointment), edited)
         assertTrue("edit is not back", backs == 0)
+    }
+
+    @Test
+    fun delete_isInThePillOnlyWhenItCanBeDone_andHandsBackTheSameEvent() {
+        val appointment = event()
+        val deleted = mutableListOf<GridlinkEvent>()
+        show(event = appointment, onDelete = { deleted += it })
+        rule.onAllNodesWithText("Edit").assertCountEquals(0)
+        rule.onNodeWithText("Delete").performClick()
+        assertEquals(listOf(appointment), deleted)
     }
 
     // ---- the facts -----------------------------------------------------------------------------

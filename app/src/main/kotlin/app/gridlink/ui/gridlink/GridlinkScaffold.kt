@@ -862,6 +862,18 @@ fun GridlinkRoot(
     /** Ask the server to take a file back off one appointment. See [eventAttachmentsSupported]. */
     onRemoveEventAttachment: ((GridlinkEvent, GridlinkAttachment) -> Unit)? = null,
     /**
+     * Take an event off the calendar, or null when nothing behind this tree can, in which case the
+     * event card has no Delete. The caller holds the real delete back until [undoEventDelete]'s bar
+     * has run out, so this must hide the event at once and must not touch the server yet.
+     */
+    onDeleteEvent: ((GridlinkEvent, GridlinkEventEditScope) -> Unit)? = null,
+    /** The event delete being held back, or null. */
+    undoEventDelete: GridlinkUndoEventDelete? = null,
+    /** Drop the held delete: the event goes back on the calendar, having never left the server. */
+    onUndoEventDelete: () -> Unit = {},
+    /** The time to ask has run out, so the delete goes to the server now. */
+    onUndoEventDeleteExpired: () -> Unit = {},
+    /**
      * The account's mail, or null to draw [GridlinkSample]'s. See [GridlinkMailContent], including
      * the 🔴 on why null is not the same as an empty inbox.
      */
@@ -1508,6 +1520,9 @@ fun GridlinkRoot(
      * occurrences that event replaces is the writer's question, and the form has no writer.
      */
     var eventScopeAsk by remember { mutableStateOf<GridlinkEvent?>(null) }
+
+    /** A repeating event whose Delete is waiting on the same question. */
+    var eventDeleteAsk by remember { mutableStateOf<GridlinkEvent?>(null) }
 
     /**
      * Save changes to an event: [updateContact]'s exact contract through
@@ -2613,6 +2628,20 @@ fun GridlinkRoot(
                         } else {
                             null
                         },
+                        // The same test as Edit: an event the writer cannot find again cannot be
+                        // deleted by it either.
+                        onDelete = if (onDeleteEvent != null && calendarWriter.canUpdate(current.event)) {
+                            { event ->
+                                if (event.repeating) {
+                                    eventDeleteAsk = event
+                                } else {
+                                    onDeleteEvent(event, GridlinkEventEditScope.ALL_EVENTS)
+                                    openEventId = null
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         onOpenAttachment = onOpenEventAttachment,
                         attachmentsSupported = eventAttachmentsSupported,
                         onAttachFile = onAttachEventFile,
@@ -3322,6 +3351,20 @@ fun GridlinkRoot(
                     )
                 }
 
+                // The same sheet asking the same thing of a delete.
+                eventDeleteAsk?.let { doomed ->
+                    GridlinkEventScopeSheet(
+                        event = doomed,
+                        deleting = true,
+                        onPick = { picked ->
+                            eventDeleteAsk = null
+                            onDeleteEvent?.invoke(doomed, picked)
+                            openEventId = null
+                        },
+                        onDismiss = { eventDeleteAsk = null },
+                    )
+                }
+
                 // Move, raised from the open thread's bottom bar. The same sheet the list's own Move
                 // uses, deliberately: two pickers that drew the account's folders in two different
                 // orders would be two different answers to "what mailboxes do I have".
@@ -3401,8 +3444,18 @@ fun GridlinkRoot(
                 // the bar has served its purpose and is on its way out. If this were declared above
                 // `composing` the reopened composer would appear underneath the countdown it just cancelled.
                 // A send outranks a delete: one mail is about to leave, the other is in the Trash
-                // either way. The delete's clock starts when its bar does.
+                // either way. The delete's clock starts when its bar does. A calendar delete comes
+                // between the two, because it is also something that has not happened yet.
                 if (undoing == null) {
+                    undoEventDelete?.let { deleted ->
+                        GridlinkUndoBar(
+                            deleted = deleted,
+                            onUndo = onUndoEventDelete,
+                            onExpire = onUndoEventDeleteExpired,
+                        )
+                    }
+                }
+                if (undoing == null && undoEventDelete == null) {
                     undoDelete?.let { deleted ->
                         GridlinkUndoBar(
                             deleted = deleted,

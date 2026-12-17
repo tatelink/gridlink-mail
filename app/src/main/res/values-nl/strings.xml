@@ -981,6 +981,8 @@
     <string name="gl_cal_free_through_sat">Niets meer tot en met zaterdag %1$s</string>
     <string name="gl_cal_free_through_sun">Niets meer tot en met zondag %1$s</string>
     <string name="gl_cal_scope_question">Deze afspraak wordt herhaald. Wijziging opslaan voor:</string>
+    <string name="gl_cal_scope_delete_question">Deze afspraak wordt herhaald. Verwijderen:</string>
+    <string name="gl_cal_event_deleted">Afspraak verwijderd</string>
     <string name="gl_cal_scope_this">Deze afspraak</string>
     <string name="gl_cal_scope_only">Alleen %1$s</string>
     <string name="gl_cal_scope_all">Alle afspraken</string>
@@ -1455,6 +1457,7 @@
     <string name="gl_vm_size_mb">%1$.1f MB</string>
     <string name="gl_vm_no_account">Er is geen account aangemeld.</string>
     <string name="gl_vm_event_move_needs_all">Verplaatsen naar een andere agenda verplaatst elke herhaling. Kies \'Alle afspraken\' om te verplaatsen.</string>
+    <string name="gl_vm_event_delete_failed">De afspraak kon niet worden verwijderd. %1$s</string>
     <string name="gl_vm_attach_failed">Kan dat bestand niet bijvoegen.</string>
     <string name="gl_vm_read_failed">Kan dat bestand niet lezen.</string>
     <string name="gl_vm_read_named_failed">Kan %1$s niet lezen.</string>

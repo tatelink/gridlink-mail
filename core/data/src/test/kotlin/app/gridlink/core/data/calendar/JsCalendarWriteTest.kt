@@ -164,6 +164,39 @@ class JsCalendarWriteTest {
         assertFalse(patch.keys.any { it.contains("recurrenceRule") })
     }
 
+    @Test fun fitOverrides_writesWhateverPartOfThePathIsMissing() {
+        val day = "2026-06-15T09:00:00"
+        val other = mapOf("2026-06-22T09:00:00" to JsonObject(mapOf("title" to JsonPrimitive("Other"))))
+        val instance = LocalDateTime.of(2026, 6, 15, 9, 0)
+        val gone = JsonObject(mapOf("excluded" to JsonPrimitive(true)))
+        val exclude = JsCalendarWrite.exclude(instance)
+        val rename = JsCalendarWrite.patch(
+            touched = setOf(EventField.TITLE, EventField.LOCATION),
+            title = "Moved", start = instance, end = null, allDay = false, zone = zone, instance = instance,
+        )
+        val renamed = JsonObject(mapOf("title" to JsonPrimitive("Moved"), "locations" to JsonNull))
+
+        // No override on any day: the server has no map to point into.
+        assertEquals(
+            mapOf("recurrenceOverrides" to JsonObject(mapOf(day to gone))),
+            JsCalendarWrite.fitOverrides(exclude, emptyMap()),
+        )
+        assertEquals(
+            mapOf("recurrenceOverrides" to JsonObject(mapOf(day to renamed))),
+            JsCalendarWrite.fitOverrides(rename, emptyMap()),
+        )
+        // 🔴 Another day has one: only this day is written, or the other day's change is lost.
+        assertEquals(mapOf("recurrenceOverrides/$day" to gone), JsCalendarWrite.fitOverrides(exclude, other))
+        assertEquals(mapOf("recurrenceOverrides/$day" to renamed), JsCalendarWrite.fitOverrides(rename, other))
+        // This day has one: the pointers already work, and leave the rest of its override alone.
+        val same = mapOf(day to JsonObject(mapOf("title" to JsonPrimitive("Was"))))
+        assertEquals(rename, JsCalendarWrite.fitOverrides(rename, same))
+        assertEquals(exclude, JsCalendarWrite.fitOverrides(exclude, same))
+        // Nothing about one day in it.
+        val series = mapOf("title" to JsonPrimitive("All"))
+        assertEquals(series, JsCalendarWrite.fitOverrides(series, emptyMap()))
+    }
+
     @Test fun toRecurrenceRule_lowerCasesTheEnumsAndKeepsTheNthPrefix() {
         val rule = JsCalendarWrite.toRecurrenceRule("FREQ=MONTHLY;INTERVAL=2;BYDAY=-1FR,TU;BYSETPOS=1;WKST=SU")!!
 

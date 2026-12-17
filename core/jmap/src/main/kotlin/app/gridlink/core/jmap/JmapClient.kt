@@ -1695,7 +1695,8 @@ class JmapClient internal constructor(
         // `destroyed` is nullable the same way `created` is (see createContactCard), and it is an
         // array of ids rather than a map.
         val destroyed = (args["destroyed"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull == cardId } == true
-        if (!destroyed) {
+        // A card the server does not have is deleted, which is what was asked for.
+        if (!destroyed && setErrorType(args, "notDestroyed", cardId) != "notFound") {
             throw JmapException(
                 "Couldn't delete the contact" + (setErrorDetail(args, "notDestroyed", cardId)?.let { " ($it)" } ?: ""),
             )
@@ -1865,6 +1866,10 @@ class JmapClient internal constructor(
             it["description"]?.jsonPrimitive?.contentOrNull
                 ?: it["type"]?.jsonPrimitive?.contentOrNull
         }
+
+    /** A SetError's machine-readable type (RFC 8620 §5.3), or null when there is none. */
+    private fun setErrorType(args: JsonObject, listKey: String, id: String): String? =
+        (args[listKey] as? JsonObject)?.get(id)?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull
 
     /** True when the session speaks JMAP for Calendars, at either level it can. */
     fun supportsCalendars(session: JmapSession): Boolean =
@@ -2198,7 +2203,8 @@ class JmapClient internal constructor(
         }
         val args = methodResponseArgs(postJmap(session, auth, payload), "CalendarEvent/set")
         val destroyed = (args["destroyed"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull == eventId } == true
-        if (!destroyed) {
+        // An event the server does not have is deleted, which is what was asked for.
+        if (!destroyed && setErrorType(args, "notDestroyed", eventId) != "notFound") {
             throw JmapException(
                 "Couldn't delete the event" + (setErrorDetail(args, "notDestroyed", eventId)?.let { " ($it)" } ?: ""),
             )

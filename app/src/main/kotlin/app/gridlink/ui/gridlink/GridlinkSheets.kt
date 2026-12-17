@@ -1,6 +1,10 @@
 package app.gridlink.ui.gridlink
 
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import android.view.Gravity
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -37,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +63,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -76,6 +83,7 @@ import app.gridlink.ui.theme.GridlinkTheme
 import app.gridlink.ui.theme.GridlinkType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.graphics.Color as AndroidColor
 
 /**
  * Modal glass: the centred sheet, the slide-out panel and the dialog every Gridlink screen shares.
@@ -336,6 +344,7 @@ fun GridlinkModal(
             }
         }
     }
+    GridlinkBlurBehind(progress = { progress })
     Dialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(
@@ -395,6 +404,12 @@ fun GridlinkModal(
                 WindowManager.LayoutParams.MATCH_PARENT,
             )
             window.setGravity(Gravity.TOP or Gravity.START)
+            // The theme's own dim would land on top of the scrim below, and two of them turn the page
+            // behind a popup nearly black.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // Nor its own bars: left to the theme they are solid black, two strips the scrim cannot
+            // reach at the top and bottom of every popup.
+            clearSystemBarFills(window)
             // Belt and braces on the animation the block above already killed, for the case where
             // this window outlives a configuration change and gets re-shown.
             window.setWindowAnimations(0)
@@ -437,6 +452,45 @@ fun GridlinkModal(
                 content = { content(bars) },
             )
         }
+    }
+}
+
+/** Let the page show under the system bars of a modal's window, as it does in the app's own. */
+@Suppress("DEPRECATION")
+private fun clearSystemBarFills(window: Window) {
+    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+    window.statusBarColor = AndroidColor.TRANSPARENT
+    window.navigationBarColor = AndroidColor.TRANSPARENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+}
+
+/** How far whatever is behind a modal is blurred at rest. Slight: the page stays recognisable. */
+private val MODAL_BLUR_RADIUS = 5.dp
+
+/**
+ * Softens the window a modal opens over, in step with the scrim.
+ *
+ * Set on the host's own view because the modal is a separate window: nothing drawn inside it can
+ * blur what is under it, and the platform's blur-behind flag is off on many phones and in battery
+ * saver. Called OUTSIDE the [Dialog], where [LocalView] is still the page. Android 12 and up, which
+ * is where a view can carry a [RenderEffect]; older phones keep the scrim alone.
+ */
+@Composable
+private fun GridlinkBlurBehind(progress: () -> Float) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val page = LocalView.current
+    val radius = with(LocalDensity.current) { MODAL_BLUR_RADIUS.toPx() }
+    LaunchedEffect(page, radius) {
+        snapshotFlow(progress).collect { fraction ->
+            val now = radius * fraction
+            // A zero radius is refused by the platform, and "none" is what it would mean anyway.
+            page.setRenderEffect(
+                if (now < 1f) null else RenderEffect.createBlurEffect(now, now, Shader.TileMode.CLAMP),
+            )
+        }
+    }
+    DisposableEffect(page) {
+        onDispose { page.setRenderEffect(null) }
     }
 }
 

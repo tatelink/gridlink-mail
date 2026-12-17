@@ -2,6 +2,7 @@ package app.gridlink.ui.gridlink
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.runtime.Composable
@@ -35,12 +36,16 @@ fun GridlinkEventScopeSheet(
     onPick: (GridlinkEventEditScope) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /** True when the question is which occurrences to DELETE rather than which to save over. */
+    deleting: Boolean = false,
 ) {
     GridlinkCenterSheet(onDismiss = onDismiss, modifier = modifier) {
         GridlinkSheetHeading(
             title = event.title,
-            icon = Icons.Outlined.Repeat,
-            subline = stringResource(R.string.gl_cal_scope_question),
+            icon = if (deleting) Icons.Outlined.Delete else Icons.Outlined.Repeat,
+            subline = stringResource(
+                if (deleting) R.string.gl_cal_scope_delete_question else R.string.gl_cal_scope_question,
+            ),
         )
         GridlinkSheetDivider()
         GridlinkSheetAction(
