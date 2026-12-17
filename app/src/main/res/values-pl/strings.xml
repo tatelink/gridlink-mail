@@ -986,6 +986,8 @@
     <string name="gl_cal_free_through_sat">Nic więcej do %1$s włącznie</string>
     <string name="gl_cal_free_through_sun">Nic więcej do %1$s włącznie</string>
     <string name="gl_cal_scope_question">To wydarzenie się powtarza. Zapisz zmianę dla:</string>
+    <string name="gl_cal_scope_delete_question">To wydarzenie się powtarza. Usuń:</string>
+    <string name="gl_cal_event_deleted">Usunięto wydarzenie</string>
     <string name="gl_cal_scope_this">To wydarzenie</string>
     <string name="gl_cal_scope_only">Tylko: %1$s</string>
     <string name="gl_cal_scope_all">Wszystkie wydarzenia</string>
@@ -1520,6 +1522,7 @@
     <string name="gl_vm_size_mb">%1$.1f MB</string>
     <string name="gl_vm_no_account">Nie zalogowano się do żadnego konta.</string>
     <string name="gl_vm_event_move_needs_all">Przeniesienie do innego kalendarza przenosi wszystkie wystąpienia. Wybierz „Wszystkie wydarzenia”, aby je przenieść.</string>
+    <string name="gl_vm_event_delete_failed">Nie udało się usunąć wydarzenia. %1$s</string>
     <string name="gl_vm_attach_failed">Nie udało się dołączyć tego pliku.</string>
     <string name="gl_vm_read_failed">Nie udało się odczytać tego pliku.</string>
     <string name="gl_vm_read_named_failed">Nie udało się odczytać pliku %1$s.</string>

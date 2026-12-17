@@ -538,6 +538,27 @@ class DavClient internal constructor(
     }
 
     /**
+     * Whether the server says, in so many words, that [href] is not there: a 404 or a 410.
+     *
+     * Every other answer is "no", including a refusal and a server in trouble, because the caller
+     * removes the phone's copy on a yes. A network failure throws as it does everywhere else.
+     */
+    suspend fun isGone(
+        collectionUrl: String,
+        href: String,
+        credentials: DavCredentials,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val collection = collectionUrl.toHttpUrlOrNull() ?: return@withContext false
+        val request = Request.Builder()
+            .url(resolve(collection, href))
+            .method("PROPFIND", ETAG_PROPFIND.toRequestBody(XML))
+            .header("Depth", "0")
+            .header("Authorization", credentials.authorizationHeader())
+            .build()
+        call(request).use { it.code == HTTP_NOT_FOUND || it.code == HTTP_GONE }
+    }
+
+    /**
      * Move one item from the collection it is in to [targetCollectionUrl], keeping its file name.
      *
      * `MOVE` with `Overwrite: F` (never replace something already at the destination) and `If-Match`
@@ -1240,6 +1261,12 @@ class DavClient internal constructor(
         /** An item the server does not have. [delete] treats it as the outcome it asked for. */
         private const val HTTP_UNAUTHORIZED = 401
         private const val HTTP_NOT_FOUND = 404
+        private const val HTTP_GONE = 410
+
+        /** The smallest question a DAV server can be asked about one item. */
+        private const val ETAG_PROPFIND =
+            """<?xml version="1.0" encoding="utf-8"?>""" +
+                """<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>"""
 
         /** A per-property answer, which PROPPATCH gives even when it refused a property. */
         private const val HTTP_MULTI_STATUS = 207

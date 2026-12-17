@@ -978,6 +978,8 @@
     <string name="gl_cal_free_through_sat">Nichts mehr bis einschließlich Samstag, %1$s</string>
     <string name="gl_cal_free_through_sun">Nichts mehr bis einschließlich Sonntag, %1$s</string>
     <string name="gl_cal_scope_question">Dieser Termin wiederholt sich. Änderung speichern für:</string>
+    <string name="gl_cal_scope_delete_question">Dieser Termin wiederholt sich. Löschen:</string>
+    <string name="gl_cal_event_deleted">Termin gelöscht</string>
     <string name="gl_cal_scope_this">Dieser Termin</string>
     <string name="gl_cal_scope_only">Nur %1$s</string>
     <string name="gl_cal_scope_all">Alle Termine</string>
@@ -1452,6 +1454,7 @@
     <string name="gl_vm_size_mb">%1$.1f MB</string>
     <string name="gl_vm_no_account">Kein Konto ist angemeldet.</string>
     <string name="gl_vm_event_move_needs_all">Beim Verschieben in einen anderen Kalender werden alle Vorkommen verschoben. Wähle „Alle Termine“, um ihn zu verschieben.</string>
+    <string name="gl_vm_event_delete_failed">Der Termin konnte nicht gelöscht werden. %1$s</string>
     <string name="gl_vm_attach_failed">Diese Datei konnte nicht angehängt werden.</string>
     <string name="gl_vm_read_failed">Diese Datei konnte nicht gelesen werden.</string>
     <string name="gl_vm_read_named_failed">%1$s konnte nicht gelesen werden.</string>

@@ -1015,6 +1015,8 @@
     <string name="gl_cal_free_through_sat">Nothing more through Saturday %1$s</string>
     <string name="gl_cal_free_through_sun">Nothing more through Sunday %1$s</string>
     <string name="gl_cal_scope_question">This event repeats. Save the change to:</string>
+    <string name="gl_cal_scope_delete_question">This event repeats. Delete:</string>
+    <string name="gl_cal_event_deleted">Event deleted</string>
     <string name="gl_cal_scope_this">This event</string>
     <string name="gl_cal_scope_only">Only %1$s</string>
     <string name="gl_cal_scope_all">All events</string>
@@ -1489,6 +1491,7 @@
     <string name="gl_vm_size_mb">%1$.1f MB</string>
     <string name="gl_vm_no_account">No account is signed in.</string>
     <string name="gl_vm_event_move_needs_all">Moving to another calendar moves every occurrence. Choose All events to move it.</string>
+    <string name="gl_vm_event_delete_failed">The event could not be deleted. %1$s</string>
     <string name="gl_vm_attach_failed">Couldn\'t attach that file.</string>
     <string name="gl_vm_read_failed">Couldn\'t read that file.</string>
     <string name="gl_vm_read_named_failed">Couldn\'t read %1$s.</string>

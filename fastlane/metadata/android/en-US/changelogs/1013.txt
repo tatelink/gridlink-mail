@@ -1,0 +1,6 @@
+Gridlink Mail 2.1.10.
+
+- New: delete calendar events, with 10 seconds to undo. For a repeating event, choose this one or all of them.
+- Fixed: changing or deleting one day of a repeating event could be refused by the server.
+- Fixed: an event or contact made on the phone and deleted elsewhere could stay on the phone.
+- The screen behind a popup is now slightly blurred.

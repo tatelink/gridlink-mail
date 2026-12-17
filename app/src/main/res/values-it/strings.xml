@@ -981,6 +981,8 @@
     <string name="gl_cal_free_through_sat">Nient\'altro fino a sabato %1$s</string>
     <string name="gl_cal_free_through_sun">Nient\'altro fino a domenica %1$s</string>
     <string name="gl_cal_scope_question">Questo evento si ripete. Salva la modifica per:</string>
+    <string name="gl_cal_scope_delete_question">Questo evento si ripete. Elimina:</string>
+    <string name="gl_cal_event_deleted">Evento eliminato</string>
     <string name="gl_cal_scope_this">Questo evento</string>
     <string name="gl_cal_scope_only">Solo %1$s</string>
     <string name="gl_cal_scope_all">Tutti gli eventi</string>
@@ -1485,6 +1487,7 @@
     <string name="gl_vm_size_mb">%1$.1f MB</string>
     <string name="gl_vm_no_account">Nessun account ha effettuato l\'accesso.</string>
     <string name="gl_vm_event_move_needs_all">Spostarlo in un altro calendario sposta tutte le ripetizioni. Scegli «Tutti gli eventi» per spostarlo.</string>
+    <string name="gl_vm_event_delete_failed">Non è stato possibile eliminare l\'evento. %1$s</string>
     <string name="gl_vm_attach_failed">Impossibile allegare quel file.</string>
     <string name="gl_vm_read_failed">Impossibile leggere quel file.</string>
     <string name="gl_vm_read_named_failed">Impossibile leggere %1$s.</string>

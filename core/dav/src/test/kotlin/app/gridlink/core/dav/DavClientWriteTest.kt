@@ -153,6 +153,19 @@ class DavClientWriteTest {
         }
     }
 
+    @Test fun isGone_asksAboutTheOneItem_andOnlyA404Or410IsAYes() = runBlocking {
+        val answers = mapOf(404 to true, 410 to true, 207 to false, 401 to false, 403 to false, 500 to false)
+        for ((code, gone) in answers) {
+            server.enqueue(MockResponse().setResponseCode(code))
+            assertEquals("HTTP $code", gone, client.isGone(collection(), "/dav/card/b/u-1.vcf", credentials))
+            val request = server.takeRequest()
+            assertEquals("PROPFIND", request.method)
+            assertEquals("/dav/card/b/u-1.vcf", request.path)
+            assertEquals("0", request.getHeader("Depth"))
+            assertEquals(credentials.authorizationHeader(), request.getHeader("Authorization"))
+        }
+    }
+
     private companion object {
         val VCF = listOf(
             "BEGIN:VCARD",

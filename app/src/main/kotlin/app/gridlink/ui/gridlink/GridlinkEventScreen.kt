@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Domain
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Email
@@ -121,6 +122,11 @@ fun GridlinkEventScreen(
     embedded: Boolean = false,
     /** Open the edit form over this event, or null when no writer can honour an edit (see KDoc). */
     onEdit: ((GridlinkEvent) -> Unit)? = null,
+    /**
+     * Delete this event, or null when nothing behind this screen can. Asks nothing here: whoever is
+     * listening decides whether a repeating event needs the "this one, or all of them?" question.
+     */
+    onDelete: ((GridlinkEvent) -> Unit)? = null,
     /** Fetch and open a tapped file, or null when nothing behind this screen can (see the chips). */
     onOpenAttachment: ((GridlinkAttachment) -> Unit)? = null,
     /**
@@ -243,6 +249,16 @@ fun GridlinkEventScreen(
                         label = stringResource(R.string.outbox_edit),
                         icon = Icons.Outlined.Edit,
                         onClick = { edit(event) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                // Last, furthest from Copy. No confirmation, because the delete is held for the
+                // length of the undo bar and nothing leaves the server until that runs out.
+                onDelete?.let { delete ->
+                    GridlinkDetailActionItem(
+                        label = stringResource(R.string.inbox_delete),
+                        icon = Icons.Outlined.Delete,
+                        onClick = { delete(event) },
                         modifier = Modifier.weight(1f),
                     )
                 }

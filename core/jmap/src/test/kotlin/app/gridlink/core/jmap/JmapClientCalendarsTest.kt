@@ -71,6 +71,19 @@ class JmapClientCalendarsTest {
         assertEquals("d", session.calendarsAccountId())
     }
 
+    @Test fun destroyCalendarEvent_isDoneWhenDestroyedOrAlreadyGone_andThrowsOtherwise() = runBlocking {
+        fun answer(set: String) = server.enqueue(
+            MockResponse().setBody("""{"methodResponses":[["CalendarEvent/set",{"accountId":"d",$set},"cx2"]]}"""),
+        )
+        answer(""""destroyed":["e1"]""")
+        client.destroyCalendarEvent(calendarSession(), "d", "e1", BasicAuth("u", "p"))
+        answer(""""notDestroyed":{"e1":{"type":"notFound"}}""")
+        client.destroyCalendarEvent(calendarSession(), "d", "e1", BasicAuth("u", "p"))
+        answer(""""notDestroyed":{"e1":{"type":"forbidden"}}""")
+        val refused = runCatching { client.destroyCalendarEvent(calendarSession(), "d", "e1", BasicAuth("u", "p")) }
+        assertTrue(refused.exceptionOrNull()!!.message!!.contains("forbidden"))
+    }
+
     @Test fun getCalendars_emptyAndNoCallWhenCapabilityAbsent() = runBlocking {
         val session = JmapSession(apiUrl = server.url("/jmap/").toString())
         assertTrue(client.getCalendars(session, "d", BasicAuth("u", "p")).isEmpty())

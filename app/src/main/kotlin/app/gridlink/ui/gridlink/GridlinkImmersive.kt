@@ -54,7 +54,7 @@ fun GridlinkImmersive(enabled: Boolean) {
  * A composable's context is usually a [ContextWrapper] chain rather than the activity itself, so a
  * plain cast fails on exactly the devices and dialog hosts where wrapping happens.
  */
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

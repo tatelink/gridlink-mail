@@ -574,6 +574,28 @@ class AccountStore(context: Context) {
         writeCalendarPrefs(account) { it.withServerDefault(calendar, jmap) }
     }
 
+    /**
+     * Cache keys of the [kind] items (a DavCollectionEntity kind) this phone created since the
+     * account last synced. Persisted, because the app may well be closed between the two.
+     */
+    fun savedSinceSync(accountId: String, kind: String): Set<String> =
+        prefs.getStringSet(savedKey(accountId, kind), null)?.toSet().orEmpty()
+
+    @Synchronized
+    fun rememberSaved(accountId: String, kind: String, href: String) =
+        writeSaved(accountId, kind, savedSinceSync(accountId, kind) + href)
+
+    @Synchronized
+    fun forgetSaved(accountId: String, kind: String, hrefs: Set<String>) =
+        writeSaved(accountId, kind, savedSinceSync(accountId, kind) - hrefs)
+
+    private fun writeSaved(accountId: String, kind: String, hrefs: Set<String>) {
+        val key = savedKey(accountId, kind)
+        prefs.edit().apply { if (hrefs.isEmpty()) remove(key) else putStringSet(key, hrefs) }.apply()
+    }
+
+    private fun savedKey(accountId: String, kind: String) = "saved_since_sync:$kind:$accountId"
+
     private fun edited(map: Map<String, String>, key: String, value: String): Map<String, String> =
         if (value.isBlank()) map - key else map + (key to value.trim())
 
@@ -719,7 +741,9 @@ class AccountStore(context: Context) {
     /** Remove an account; if it was current, fall back to another (or none). */
     @Synchronized
     fun remove(id: String) {
-        prefs.edit().remove(passwordKey(id)).remove(davPasswordKey(id)).apply()
+        val editor = prefs.edit().remove(passwordKey(id)).remove(davPasswordKey(id))
+        prefs.all.keys.filter { it.startsWith("saved_since_sync:") && it.endsWith(":$id") }.forEach(editor::remove)
+        editor.apply()
         val remaining = accounts().filterNot { it.id == id }
         saveAccounts(remaining)
         if (currentId() == id || remaining.none { it.id == prefs.getString(KEY_CURRENT, null) }) {

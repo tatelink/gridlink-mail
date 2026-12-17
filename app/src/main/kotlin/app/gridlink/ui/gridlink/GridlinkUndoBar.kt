@@ -168,6 +168,32 @@ fun GridlinkUndoBar(
     frozenAt = null,
 )
 
+/**
+ * A calendar event taken off the grid that the server has not been asked to delete yet.
+ *
+ * The send's kind of undo and not [GridlinkUndoDelete]'s: there is no Trash for an appointment, so
+ * the delete itself is what waits, and undo is simply not doing it. [nonce] as on the others.
+ */
+@Immutable
+data class GridlinkUndoEventDelete(val nonce: Int)
+
+/** The same bar over a calendar delete. See [GridlinkUndoEventDelete]. */
+@Composable
+fun GridlinkUndoBar(
+    deleted: GridlinkUndoEventDelete,
+    onUndo: () -> Unit,
+    onExpire: () -> Unit,
+    modifier: Modifier = Modifier,
+) = GridlinkUndoBar(
+    nonce = deleted.nonce,
+    title = stringResource(R.string.gl_cal_event_deleted),
+    subline = null,
+    onUndo = onUndo,
+    onExpire = onExpire,
+    modifier = modifier,
+    frozenAt = null,
+)
+
 @Composable
 private fun GridlinkUndoBar(
     nonce: Int,
