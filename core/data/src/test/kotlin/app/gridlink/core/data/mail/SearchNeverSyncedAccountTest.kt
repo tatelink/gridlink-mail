@@ -84,7 +84,9 @@ class SearchNeverSyncedAccountTest {
     @Test fun `the completeness verdict is computed from the cached folder list, not from the walked one`() {
         val source = imapSearchBranch()
 
-        val cached = Regex("""val (\w+) = searchableFolderIds\(""").find(source)?.groupValues?.get(1)
+        // imapWholeAccountSearchFolders() is searchableFolderIds() with Gmail's All Mail shortcut.
+        val cached = Regex("""val (\w+) = (?:searchableFolderIds|imapWholeAccountSearchFolders)\(""")
+            .find(source)?.groupValues?.get(1)
             ?: error("MailRepository.search no longer reads the cached folder list through searchableFolderIds()")
         val fallback = Regex("""val (\w+) = $cached\.ifEmpty""").find(source)?.groupValues?.get(1)
             ?: error("MailRepository.search no longer falls back to the inbox when '$cached' is empty")

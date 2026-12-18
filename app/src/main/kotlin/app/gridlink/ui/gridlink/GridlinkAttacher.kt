@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import app.gridlink.R
+import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.AccountStore
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.mail.MailRepository
@@ -46,6 +47,12 @@ interface GridlinkAttacher {
      * broken before the message is even written.
      */
     suspend fun stage(uri: Uri): GridlinkAttachment
+
+    /**
+     * Stage a file this app made itself, under [name] and [type]: a picture from the message body
+     * that the user chose to send as an attachment instead. Same rules and failures as [stage].
+     */
+    suspend fun stageFile(file: File, name: String, type: String): GridlinkAttachment
 
     /**
      * Take over the files already hanging on the saved draft [emailId], and return their chips.
@@ -129,7 +136,23 @@ class GridlinkFileAttacher(
                 OutgoingLimits.readAtMost(it, OutgoingLimits.ATTACHMENT_MAX_BYTES)
             }
         } ?: error(context.getString(R.string.gl_compose_attach_read_failed, name))
+        return stageBytes(credentials, bytes, name, type)
+    }
 
+    override suspend fun stageFile(file: File, name: String, type: String): GridlinkAttachment {
+        val credentials = accounts.load() ?: error(context.getString(R.string.gl_compose_attach_no_account))
+        DownloadLimits.enforce(file.length(), OutgoingLimits.ATTACHMENT_MAX_BYTES)
+        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+        return stageBytes(credentials, bytes, name, type)
+    }
+
+    /** The bytes staged the way the account's protocol needs: a spooled file for IMAP, an upload for JMAP. */
+    private suspend fun stageBytes(
+        credentials: AccountCredentials,
+        bytes: ByteArray,
+        name: String,
+        type: String?,
+    ): GridlinkAttachment {
         val part = if (credentials.protocol == MailProtocol.IMAP) {
             EmailBodyPart(
                 partId = spool(name, bytes).absolutePath,

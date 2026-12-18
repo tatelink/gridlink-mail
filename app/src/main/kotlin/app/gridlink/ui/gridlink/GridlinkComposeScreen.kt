@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -57,6 +58,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,9 +72,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -92,6 +97,7 @@ import app.gridlink.appLocale
 import app.gridlink.contacts.AndroidContacts
 import app.gridlink.contacts.ContactSuggestion
 import app.gridlink.contacts.mergeSuggestions
+import app.gridlink.core.jmap.ContentTooLargeException
 import app.gridlink.ui.gridlink.GridlinkSampleContacts.GridlinkContact
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkMotion
@@ -270,6 +276,20 @@ fun GridlinkComposeScreen(
     var pendingMarks by remember(draft) { mutableStateOf(emptyMap<GridlinkMark, Boolean>()) }
     var linking by remember(draft) { mutableStateOf(false) }
 
+    // The pictures in the body (support 12-17-2026, see GridlinkPictures.kt). Kept beside the text
+    // like the marks: the n-th picture character in [body] is the n-th entry here.
+    var pictures by remember(draft) { mutableStateOf(draft.pictures) }
+    // The picture with the blue outline, whose sizes the bottom row shows; its Content-ID.
+    var selectedPicture by remember(draft) { mutableStateOf<String?>(null) }
+    var pictureMenu by remember(draft) { mutableStateOf<String?>(null) }
+    var describingPicture by remember(draft) { mutableStateOf<String?>(null) }
+    var replacingPicture by remember(draft) { mutableStateOf<String?>(null) }
+    // What the body was before a picture was removed, for "Picture removed · Undo".
+    var pictureUndo by remember(draft) { mutableStateOf<GridlinkPictureUndo?>(null) }
+    // The width of the message's text column in pixels, which every picture's size is a share of.
+    var bodyColumnPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+
     // What attaching a file is doing or why it did not happen, said on the composer itself.
     //
     // 🔴 Local, not hoisted like [error]. A refusal to send has to reach whoever owns the message;
@@ -320,11 +340,84 @@ fun GridlinkComposeScreen(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { picked -> attachFiles(picked) }
 
+    /**
+     * A picture from the photo picker, into the body at the caret, or in place of [replacingPicture]
+     * when Replace picture asked for it. Starts at Large, or at its own size when it is smaller
+     * than that (never enlarged).
+     */
     val toFocus = remember { FocusRequester() }
     val subjectFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    var refocusBody by remember(draft) { mutableStateOf(false) }
+
+    fun addPicture(uri: android.net.Uri) {
+        val replacing = replacingPicture
+        replacingPicture = null
+        attachScope.launch {
+            val imported = try {
+                GridlinkPictureFiles.import(context, uri)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                attachNotice = (t as? ContentTooLargeException)?.let {
+                    context.getString(R.string.gl_compose_picture_too_big)
+                } ?: context.getString(R.string.gl_compose_picture_failed)
+                return@launch
+            }
+            attachNotice = null
+            val edge = maxOf(imported.width, imported.height)
+            val old = replacing?.let { cid -> pictures.firstOrNull { it.cid == cid } }
+            val wanted = old?.size ?: GRIDLINK_PICTURE_DEFAULT
+            val fresh = GridlinkPicture(
+                cid = imported.cid,
+                size = if (wanted.available(edge)) wanted else GridlinkPictureSize.ORIGINAL,
+                alt = old?.alt.orEmpty(),
+                sourceWidth = imported.width,
+                sourceHeight = imported.height,
+            )
+            if (old != null) {
+                pictures = pictures.map { if (it.cid == old.cid) fresh else it }
+                selectedPicture = fresh.cid
+                return@launch
+            }
+            val done = insertPicture(body.text, pictures, body.selection.max, fresh)
+            pictureUndo = null
+            bodySpans = remapSpans(bodySpans, body.text, done.text)
+            body = TextFieldValue(done.text, TextRange(done.caret))
+            pictures = done.pictures
+            // Back from the picker the field has lost focus; the effect below puts the caret back
+            // under the picture once the window is focused again, so typing carries on.
+            refocusBody = true
+        }
+    }
+
+    // The system photo picker: no storage permission, and only the pictures the user taps are shared.
+    val picturePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { picked ->
+        if (picked != null) addPicture(picked) else replacingPicture = null
+    }
+
+    fun pickPicture() {
+        picturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    // A focus request made before the window has come back from the picker is dropped, so this
+    // waits for the window, then asks again each frame until the body takes it.
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(refocusBody, windowFocused) {
+        if (!refocusBody || !windowFocused) return@LaunchedEffect
+        var asked = 0
+        while (focused != GridlinkComposeField.BODY && asked < PICTURE_REFOCUS_FRAMES) {
+            withFrameNanos { }
+            runCatching { bodyFocus.requestFocus() }
+            asked++
+        }
+        refocusBody = false
+        if (focused == GridlinkComposeField.BODY) keyboard?.show()
+    }
+
+    val focusManager = LocalFocusManager.current
 
     // The keyboard is up exactly when a field has focus.
     //
@@ -386,14 +479,94 @@ fun GridlinkComposeScreen(
     /** The body as the formatting core sees it: one value, so text and marks cannot drift apart. */
     fun bodyValue(): GridlinkBody = GridlinkBody(body.text, bodySpans)
 
+    /**
+     * [value] with a bare caret moved off a picture's line (see [pictureSafeCaret]); a real
+     * selection, or a body with no pictures, is left alone.
+     */
+    fun pictureSafeSelection(value: TextFieldValue): TextFieldValue {
+        if (!value.selection.collapsed || pictures.isEmpty()) return value
+        val safe = pictureSafeCaret(value.text, value.selection.start)
+        return if (safe == value.selection.start) value else value.copy(selection = TextRange(safe))
+    }
+
     /** Take an edit that moved text, marks and caret together, and forget any pending marks. */
     fun applyBodyEdit(edit: GridlinkBodyEdit) {
-        bodySpans = edit.body.spans
-        body = TextFieldValue(
-            edit.body.text,
-            TextRange(edit.selectionStart, edit.selectionEnd),
-        )
+        pictures = picturesAfterEdit(body.text, edit.body.text, pictures)
         pendingMarks = emptyMap()
+        if (pictures.isEmpty()) {
+            bodySpans = edit.body.spans
+            body = TextFieldValue(edit.body.text, TextRange(edit.selectionStart, edit.selectionEnd))
+            return
+        }
+        // A line button over a selection that holds a picture must not put "• " in front of it, and
+        // a link typed against a picture moves to its own line; the selection is carried across both
+        // (Gemini review).
+        val (bare, cuts) = barePictureLinesWithCuts(edit.body)
+        val start = afterCuts(edit.selectionStart, cuts)
+        val end = afterCuts(edit.selectionEnd, cuts)
+        val (fixed, fixedEnd) = keepPicturesOnTheirOwnLines(bare.text, end)
+        val fixedStart = keepPicturesOnTheirOwnLines(bare.text, start).second
+        bodySpans = if (fixed == bare.text) bare.spans else remapSpans(bare.spans, bare.text, fixed)
+        body = pictureSafeSelection(TextFieldValue(fixed, TextRange(fixedStart, fixedEnd)))
+    }
+
+    /** Take [cid] out of the body with its line, remembering the body before for Undo. */
+    fun removeBodyPicture(cid: String) {
+        val gone = removePicture(body.text, pictures, cid) ?: return
+        val before = GridlinkPictureUndo(body, bodySpans, pictures)
+        bodySpans = remapSpans(bodySpans, body.text, gone.text)
+        body = TextFieldValue(gone.text, TextRange(pictureSafeCaret(gone.text, gone.caret)))
+        pictures = gone.pictures
+        // Undo is only offered while nothing else has changed since (text, marks, sizes, any
+        // picture), so it can never throw away a later edit (Gemini review).
+        pictureUndo = before.copy(afterText = gone.text, afterSpans = bodySpans, afterPictures = pictures)
+        selectedPicture = null
+        pictureMenu = null
+    }
+
+    /**
+     * Backspace next to a picture, which never deletes one by surprise: the first press, from the
+     * start of the line under a picture, selects it (blue outline); the next press removes it, with
+     * Undo. Returns whether the keystroke was taken here.
+     */
+    fun pictureBackspace(next: TextFieldValue): Boolean {
+        val before = body.text
+        val at = next.selection.start
+        val oneDeleted = next.selection.collapsed &&
+            next.text.length == before.length - 1 &&
+            at in before.indices &&
+            before.removeRange(at, at + 1) == next.text
+        if (!oneDeleted) return false
+        // The picture the deleted character belongs to: the picture character itself (a draft that
+        // ends on a picture), or the line break right after it.
+        val offsets = pictureOffsets(before)
+        val index = when {
+            before[at] == GRIDLINK_PICTURE_CHAR -> offsets.indexOf(at)
+            before[at] == '\n' && at > 0 && before[at - 1] == GRIDLINK_PICTURE_CHAR -> offsets.indexOf(at - 1)
+            else -> -1
+        }
+        val picture = pictures.getOrNull(index) ?: return false
+        if (selectedPicture == picture.cid) {
+            removeBodyPicture(picture.cid)
+        } else {
+            selectedPicture = picture.cid
+            // The text is refused, so the field is handed back exactly what it had.
+            body = body.copy(selection = TextRange(at + 1))
+        }
+        return true
+    }
+
+    /**
+     * Select [cid] and put the caret on the line under it, so the next Backspace is about this
+     * picture and not about whatever word the caret was left in (Gemini review).
+     */
+    fun selectPicture(cid: String) {
+        selectedPicture = cid
+        val text = body.text
+        val at = pictureOffsets(text).getOrNull(pictures.indexOfFirst { it.cid == cid }) ?: return
+        val below = if (at + 1 < text.length && text[at + 1] == '\n') at + 2 else at + 1
+        // A fresh value: an IME composition left over from the word being typed must not ride along.
+        body = TextFieldValue(text, TextRange(pictureSafeCaret(text, below)))
     }
 
     /**
@@ -408,12 +581,20 @@ fun GridlinkComposeScreen(
      */
     fun editBody(next: TextFieldValue) {
         val before = body.text
-        val after = next.text
-        if (before == after) {
-            if (next.selection != body.selection) pendingMarks = emptyMap()
-            body = next
+        if (before == next.text) {
+            if (next.selection != body.selection) {
+                pendingMarks = emptyMap()
+                selectedPicture = null
+            }
+            body = pictureSafeSelection(next)
             return
         }
+        if (pictures.isNotEmpty() && pictureBackspace(next)) return
+        selectedPicture = null
+        // Undo puts back the whole body as it was, so it is only offered until the next edit.
+        pictureUndo = null
+        val after = withoutStrayPictureChars(before, next.text, pictures.size)
+        val strayCaret = (next.selection.end - (next.text.length - after.length)).coerceIn(0, after.length)
         val caret = next.selection.start
         val newlineAt = caret - 1
         val typedReturn = next.selection.collapsed &&
@@ -434,8 +615,21 @@ fun GridlinkComposeScreen(
             spans = applyPendingMarks(spans, pendingMarks, caret - inserted, caret, after.length)
         }
         pendingMarks = emptyMap()
-        bodySpans = spans
-        body = next
+        if (after.indexOf(GRIDLINK_PICTURE_CHAR) < 0 && pictures.isEmpty()) {
+            bodySpans = spans
+            body = if (after == next.text) next else TextFieldValue(after, TextRange(strayCaret))
+            return
+        }
+        // A picture stays alone on its line: words typed against one move to the line beside it.
+        pictures = picturesAfterEdit(before, after, pictures)
+        val caretIn = if (after == next.text) next.selection.end else strayCaret
+        val (fixed, caretOut) = keepPicturesOnTheirOwnLines(after, caretIn)
+        bodySpans = if (fixed == after) spans else remapSpans(spans, after, fixed)
+        body = if (fixed == next.text) {
+            pictureSafeSelection(next)
+        } else {
+            TextFieldValue(fixed, TextRange(pictureSafeCaret(fixed, caretOut)))
+        }
     }
 
     /**
@@ -559,6 +753,7 @@ fun GridlinkComposeScreen(
                 body = body.text,
                 attachments = attachments,
                 bodySpans = bodySpans,
+                pictures = pictures,
                 // Explicit once resolved, so the sender, the undo bar and Send Later all act on the
                 // address that was on screen rather than re-deciding the default later.
                 from = sending?.from ?: from,
@@ -585,6 +780,7 @@ fun GridlinkComposeScreen(
             // Bolding a word and nothing else is an edit. Leaving it out here would let a draft
             // opened, formatted and closed report "untouched" and lose the formatting silently.
             bodySpans == draft.bodySpans &&
+            pictures == draft.pictures &&
             attachments == draft.attachments &&
             from == draft.from
         if (untouched) return null
@@ -598,6 +794,8 @@ fun GridlinkComposeScreen(
 
     BackHandler(enabled = true) {
         when {
+            // A selected picture lets go before anything else closes.
+            selectedPicture != null -> selectedPicture = null
             // The custom-time walk unwinds one sheet at a time: time back to date, date back to
             // the presets. Each rung restores the sheet the user came through, so back retraces
             // the path in rather than dumping the whole flow.
@@ -777,6 +975,33 @@ fun GridlinkComposeScreen(
             // been sent), and a second line would push the form down for a message that lasts a
             // second. Progress is secondary text, not amber: nothing is wrong while it is running,
             // and amber in this app means something is staged that the user may not want.
+            // The timer runs whether or not the line is showing, so a notice that covers it cannot
+            // bring a stale Undo back minutes later (Gemini review).
+            LaunchedEffect(pictureUndo) {
+                val shown = pictureUndo ?: return@LaunchedEffect
+                delay(PICTURE_UNDO_MS)
+                if (pictureUndo == shown) pictureUndo = null
+            }
+            pictureUndo?.takeIf {
+                error == null && attachNotice == null &&
+                    it.afterText == body.text && it.afterSpans == bodySpans && it.afterPictures == pictures
+            }?.let { undo ->
+                GridlinkPictureUndoLine(
+                    onUndo = {
+                        body = undo.body
+                        bodySpans = undo.spans
+                        pictures = undo.pictures
+                        pictureUndo = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = GridlinkSpacing.chrome + GridlinkSpacing.rowHorizontal,
+                            end = GridlinkSpacing.chrome + GridlinkSpacing.rowHorizontal,
+                            bottom = GridlinkSpacing.s12,
+                        ),
+                )
+            }
             (error ?: attachNotice)?.let { reason ->
                 Text(
                     text = reason,
@@ -951,7 +1176,11 @@ fun GridlinkComposeScreen(
                         // Bold, italic and links are painted over the text the field already holds.
                         // Nothing is added or removed, which is what makes the identity offset
                         // mapping inside [GridlinkBodyMarks] safe.
-                        visualTransformation = GridlinkBodyMarks(bodySpans, colors.accent),
+                        visualTransformation = GridlinkBodyMarks(
+                            bodySpans,
+                            colors.accent,
+                            pictureLineHeights(pictures, bodyColumnPx, density),
+                        ),
                         // Sentence case, unlike the two fields above it. Those labels name a slot in
                         // a form; this one is an invitation to write, and shouting it is wrong.
                         placeholder = stringResource(R.string.gl_compose_body_placeholder),
@@ -968,6 +1197,24 @@ fun GridlinkComposeScreen(
                         imeAction = ImeAction.Default,
                         onImeAction = null,
                         minHeight = 96.dp,
+                        modifier = Modifier.onSizeChanged {
+                            bodyColumnPx = it.width - with(density) { GridlinkSpacing.rowHorizontal.roundToPx() } * 2
+                        },
+                        overlay = if (pictures.isEmpty()) {
+                            null
+                        } else {
+                            { layout ->
+                                GridlinkPictureLayer(
+                                    text = body.text,
+                                    pictures = pictures,
+                                    layout = layout,
+                                    columnPx = bodyColumnPx,
+                                    selectedCid = selectedPicture,
+                                    onSelect = ::selectPicture,
+                                    onMenu = { pictureMenu = it },
+                                )
+                            }
+                        },
                     )
 
                     draft.quoted?.let { quote -> GridlinkQuotedBlock(quote) }
@@ -995,8 +1242,10 @@ fun GridlinkComposeScreen(
                 horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s16),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // A selected picture's sizes take the whole band, so Attach and Send step aside until
+                // it is let go (tap the text, or Back).
                 AnimatedVisibility(
-                    visible = !keyboardUp,
+                    visible = !keyboardUp && selectedPicture == null,
                     enter = fadeIn(GridlinkMotion.toolbarMorph()),
                     exit = fadeOut(GridlinkMotion.toolbarMorph()),
                 ) {
@@ -1011,7 +1260,7 @@ fun GridlinkComposeScreen(
                 // bold in a subject line, and a toolbar offered over TO would be six controls that
                 // do nothing.
                 AnimatedVisibility(
-                    visible = focused == GridlinkComposeField.BODY,
+                    visible = focused == GridlinkComposeField.BODY && selectedPicture == null,
                     enter = fadeIn(GridlinkMotion.toolbarMorph()),
                     exit = fadeOut(GridlinkMotion.toolbarMorph()),
                 ) {
@@ -1046,11 +1295,24 @@ fun GridlinkComposeScreen(
                         onHeading2 = { toggleBodyBlock(GridlinkBlock.HEADING2) },
                         onLink = { linking = true },
                         onClear = { applyBodyEdit(stripFormatting(bodyValue(), selection.start)) },
+                        onPicture = ::pickPicture,
                     )
                 }
-                Spacer(Modifier.weight(1f))
+                val selected = pictures.firstOrNull { it.cid == selectedPicture }
+                if (selected != null) {
+                    GridlinkPictureBar(
+                        picture = selected,
+                        onSize = { size ->
+                            pictures = pictures.map { if (it.cid == selected.cid) it.copy(size = size) else it }
+                        },
+                        onMenu = { pictureMenu = selected.cid },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 AnimatedVisibility(
-                    visible = !keyboardUp,
+                    visible = !keyboardUp && selectedPicture == null,
                     enter = fadeIn(GridlinkMotion.toolbarMorph()) +
                         scaleIn(GridlinkMotion.toolbarMorph(), initialScale = 0.8f),
                     exit = fadeOut(GridlinkMotion.toolbarMorph()) +
@@ -1064,6 +1326,61 @@ fun GridlinkComposeScreen(
                 }
             }
         }
+    }
+
+    pictures.firstOrNull { it.cid == pictureMenu }?.let { picture ->
+        GridlinkPictureMenu(
+            picture = picture,
+            onSize = { size ->
+                pictures = pictures.map { if (it.cid == picture.cid) it.copy(size = size) else it }
+                pictureMenu = null
+            },
+            onReplace = {
+                pictureMenu = null
+                replacingPicture = picture.cid
+                pickPicture()
+            },
+            onDescribe = {
+                pictureMenu = null
+                describingPicture = picture.cid
+            },
+            onAsAttachment = {
+                pictureMenu = null
+                val stage = attacher ?: return@GridlinkPictureMenu
+                attachScope.launch {
+                    try {
+                        val file = GridlinkPictureFiles.render(context, picture)
+                        val type = GridlinkPictureFiles.mimeOf(file)
+                        val name = context.getString(R.string.gl_compose_picture_file_name) +
+                            if (type == "image/png") ".png" else ".jpg"
+                        attachments = attachments + stage.stageFile(file, name, type)
+                        removePicture(body.text, pictures, picture.cid)?.let { gone ->
+                            pictureUndo = null
+                            bodySpans = remapSpans(bodySpans, body.text, gone.text)
+                            body = TextFieldValue(gone.text, TextRange(pictureSafeCaret(gone.text, gone.caret)))
+                            pictures = gone.pictures
+                        }
+                        selectedPicture = null
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        attachNotice = t.message ?: context.getString(R.string.gl_compose_attach_failed)
+                    }
+                }
+            },
+            onRemove = { removeBodyPicture(picture.cid) },
+            onDismiss = { pictureMenu = null },
+        )
+    }
+
+    pictures.firstOrNull { it.cid == describingPicture }?.let { picture ->
+        GridlinkPictureDescriptionDialog(
+            initial = picture.alt,
+            onConfirm = { alt ->
+                pictures = pictures.map { if (it.cid == picture.cid) it.copy(alt = alt) else it }
+                describingPicture = null
+            },
+            onDismiss = { describingPicture = null },
+        )
     }
 
     if (linking) {
@@ -1330,6 +1647,11 @@ data class GridlinkComposeDraft(
      */
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList(),
+    /**
+     * The pictures inside [body], in the order their characters appear (see GridlinkPictures.kt).
+     * Last for [bodySpans]' reason: a new parameter mid-list is a silent argument shift.
+     */
+    val pictures: List<GridlinkPicture> = emptyList(),
 ) {
     /**
      * [body] and [bodySpans] as the single value the formatting core takes, so that every write path
@@ -1337,7 +1659,7 @@ data class GridlinkComposeDraft(
      * as plain text and came back from Drafts with its bold missing would be this method being
      * called in one of the three and not the others.
      */
-    fun formattedBody(): GridlinkBody = GridlinkBody(body, bodySpans)
+    fun formattedBody(): GridlinkBody = GridlinkBody(body, bodySpans, pictures)
 
     companion object {
         /**
@@ -1503,6 +1825,9 @@ private const val GRIDLINK_SUGGEST_DEBOUNCE_MS = 180L
  */
 private const val IME_SETTLE_MS = 400L
 
+/** How long "Picture removed · Undo" stays offered. */
+private const val PICTURE_UNDO_MS = 8_000L
+
 /**
  * How many frames the composer will spend trying to take the caret back from a closing dialog.
  *
@@ -1512,6 +1837,7 @@ private const val IME_SETTLE_MS = 400L
  * something else on close cannot leave the loop asking forever.
  */
 private const val GRIDLINK_REFOCUS_FRAMES = 8
+private const val PICTURE_REFOCUS_FRAMES = 60
 
 /**
  * Who the typed prefix could mean.

@@ -80,7 +80,7 @@ class BootReceiver : BroadcastReceiver() {
         // (re)schedules the 30-minute fallback poll — the safety net for everything below.
         val container = app.container
         val store = container.accountStore
-        val watched = if (store.pushAllAccounts()) store.allCredentials() else listOfNotNull(store.load())
+        val watched = store.instantCredentials()
         val accounts = watched.map {
             AccountPushState(
                 notificationsEnabled = store.notificationsEnabled(it.id),

@@ -109,7 +109,8 @@ class PushService : Service() {
         resetArmState(connections, carriedBy, parked)
         val store = application.container.accountStore
         val up = application.container.unifiedPushManager
-        val watched = if (store.pushAllAccounts()) store.allCredentials() else listOfNotNull(store.load())
+        // Only accounts set to Instant hold a connection; see [AccountStore.deliveryFor].
+        val watched = store.instantCredentials()
         // Honour the per-account notification opt-out; UnifiedPush-active accounts are
         // served by their endpoint (issue #17) and hold no direct connection here.
         // 🔴 And never an account whose credential the server has already refused. This loop

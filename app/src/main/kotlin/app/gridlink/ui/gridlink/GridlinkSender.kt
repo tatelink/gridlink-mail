@@ -4,14 +4,19 @@ import android.content.Context
 import app.gridlink.R
 import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.AccountStore
+import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.account.StoredAccount
 import app.gridlink.core.data.account.StoredIdentity
 import app.gridlink.core.data.db.ScheduledSendEntity
 import app.gridlink.core.data.mail.MailRepository
+import app.gridlink.core.jmap.model.EmailBodyPart
 import app.gridlink.send.Outbox
 import app.gridlink.send.ScheduledSends
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * What the composer's send button actually does.
@@ -178,7 +183,47 @@ class GridlinkOutboxSender(
                 what,
             )
         }
+        // A picture whose file was cleared from the phone (the cache was emptied while a draft sat
+        // open) is refused by the same rule: never send short of what is on screen.
+        if (draft.pictures.any { !GridlinkPictureFiles.has(context, it.cid) }) {
+            return context.getString(R.string.gl_thread_send_missing_picture)
+        }
         return null
+    }
+
+    /**
+     * The pictures in the body as inline parts, each at the size the user picked, carrying the
+     * Content-ID the HTML's `<img src="cid:...">` points at. IMAP sends a local file; JMAP uploads
+     * the bytes to the account the message goes out from. [lenient] (saving a draft) skips a
+     * picture that cannot be made instead of failing the whole save.
+     */
+    private suspend fun pictureParts(
+        credentials: AccountCredentials,
+        pictures: List<GridlinkPicture>,
+        lenient: Boolean,
+    ): List<EmailBodyPart> = pictures.mapIndexedNotNull { index, picture ->
+        val made = runCatching {
+            val file = GridlinkPictureFiles.render(context, picture)
+            val type = GridlinkPictureFiles.mimeOf(file)
+            val name = context.getString(R.string.gl_compose_picture_file_name) + "-${index + 1}" +
+                if (type == "image/png") ".png" else ".jpg"
+            if (credentials.protocol == MailProtocol.IMAP) {
+                EmailBodyPart(
+                    partId = file.absolutePath,
+                    type = type,
+                    size = file.length(),
+                    name = name,
+                    disposition = "inline",
+                    cid = picture.cid,
+                )
+            } else {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                repository.uploadAttachment(credentials, bytes, type, name, "inline", picture.cid)
+            }
+        }
+        // A cancelled save stays cancelled; only a picture that cannot be made is skipped.
+        (made.exceptionOrNull() as? CancellationException)?.let { throw it }
+        if (lenient) made.getOrNull() else made.getOrThrow()
     }
 
     override suspend fun enqueue(request: GridlinkComposeRequest): suspend () -> Unit {
@@ -211,7 +256,8 @@ class GridlinkOutboxSender(
             htmlBody = gridlinkQuotedHtml(formattedHtml(formatted), draft.quoted),
             // The staged parts, not the chips. [check] has already refused any chip with no file
             // behind it, so this cannot silently shorten the message.
-            attachments = attacher?.parts(draft.attachments).orEmpty(),
+            attachments = attacher?.parts(draft.attachments).orEmpty() +
+                pictureParts(origin.credentials, draft.pictures, lenient = false),
             // 🔴 The hold is the ring. If these two ever disagree the bar is lying in one direction
             // or the other: a shorter hold sends while the ring still offers to stop it, a longer
             // one leaves the message recallable after the offer is gone.
@@ -282,7 +328,8 @@ class GridlinkOutboxSender(
             // it from Drafts finds the same message. Chips with nothing behind them are dropped
             // rather than refused: [check] does not run on a close, and a draft is allowed to be
             // less than a sendable message — which is the whole point of a draft.
-            attachments = attacher?.parts(draft.attachments.filter { attacher.holds(it) }).orEmpty(),
+            attachments = attacher?.parts(draft.attachments.filter { attacher.holds(it) }).orEmpty() +
+                pictureParts(credentials, draft.pictures, lenient = true),
             // Editing a saved draft replaces it in place rather than piling up a copy per close.
             replacesEmailId = origin.draftEmailId,
         )
@@ -298,6 +345,10 @@ class GridlinkOutboxSender(
         // this sentence, so the draft and its file survive the refusal.
         if (draft.attachments.isNotEmpty()) {
             error(context.getString(R.string.gl_thread_send_later_no_attachments))
+        }
+        // Same table, same reason: a picture in the body is a file, and the row has nowhere for it.
+        if (draft.pictures.isNotEmpty()) {
+            error(context.getString(R.string.gl_thread_send_later_no_pictures))
         }
         val origin = origin(draft) ?: error(context.getString(R.string.gl_thread_send_no_account_send))
         // Same shape [ComposeViewModel] writes: the entity is the message, held locally until its

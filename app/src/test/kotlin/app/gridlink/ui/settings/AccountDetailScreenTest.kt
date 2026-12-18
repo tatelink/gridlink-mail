@@ -28,6 +28,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import app.gridlink.GridlinkApplication
 import app.gridlink.TestGridlinkApplication
+import app.gridlink.core.data.account.AccountDelivery
+import app.gridlink.core.data.account.DiscoveredMailAccount
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.account.SyncWindow
 import app.gridlink.ui.gridlink.GridlinkApp
@@ -164,6 +166,62 @@ class AccountDetailScreenTest {
         rule.onNodeWithText("SERVER SETTINGS").assertDoesNotExist()
         rule.onNodeWithText("Add account").assertExists()
         assertEquals(0, backs)
+    }
+
+    // ---- how each account gets mail (support 12-17-2026, a user with 15 accounts) ----
+
+    @Test
+    fun delivery_startsWhereTheOldSwitchLeftIt_andAChoiceSticksToThatAccountOnly() {
+        val first = addImapAccount("Avery")
+        val second = addJmapAccount()
+        store.setCurrent(first)
+        // Nobody has chosen yet: the old rule (push-all off) still decides.
+        assertEquals(AccountDelivery.INSTANT, store.deliveryFor(first))
+        assertEquals(AccountDelivery.ON_OPEN, store.deliveryFor(second))
+
+        show("account/$second")
+        rule.onNodeWithText("How this account gets mail").performScrollTo().assertExists()
+        rule.onNodeWithText("Only when I open Gridlink").assertExists()
+        rule.onNodeWithText("How this account gets mail").performClick()
+        rule.onNodeWithText("Mail arrives as it lands, through push or a live connection.").assertExists()
+        option("Every 30 minutes").performClick()
+        waitFor { store.deliveryFor(second) == AccountDelivery.PERIODIC }
+
+        // The first choice freezes everyone else at what they had, so switching the current
+        // account later no longer moves Instant around behind the user's back.
+        assertEquals(AccountDelivery.INSTANT, store.deliveryFor(first))
+        store.setCurrent(second)
+        assertEquals(AccountDelivery.INSTANT, store.deliveryFor(first))
+        assertEquals(AccountDelivery.PERIODIC, store.deliveryFor(second))
+    }
+
+    @Test
+    fun delivery_aLinkedSubAccountFollowsItsLogin_andIsNeverFrozenOnItsOwn() {
+        val login = addJmapAccount()
+        val other = addImapAccount("Blake")
+        store.setCurrent(other)
+        store.reconcileLinkedAccounts(
+            login,
+            listOf(DiscoveredMailAccount("primary", "Avery"), DiscoveredMailAccount("shared", "Team")),
+        )
+        val sub = store.linkedAccounts(login).single().id
+        // Nobody has chosen: the login is not current, so it and its sub-account are read on opening.
+        assertEquals(AccountDelivery.ON_OPEN, store.deliveryFor(sub))
+
+        store.setDelivery(login, AccountDelivery.INSTANT)
+        assertEquals(AccountDelivery.INSTANT, store.deliveryFor(sub))
+        // The first choice froze the others, but never the sub-account: it keeps following.
+        assertEquals(null, store.account(sub)?.delivery)
+        store.setDelivery(login, AccountDelivery.ON_OPEN)
+        assertEquals(AccountDelivery.ON_OPEN, store.deliveryFor(sub))
+        // A choice aimed at the sub-account itself is ignored: it has no control of its own.
+        store.setDelivery(sub, AccountDelivery.INSTANT)
+        assertEquals(AccountDelivery.ON_OPEN, store.deliveryFor(sub))
+
+        show("account/$sub")
+        rule.onNodeWithText("How this account gets mail").assertDoesNotExist()
+        rule.onNodeWithText("This account follows the account it signs in through", substring = true)
+            .performScrollTo().assertExists()
     }
 
     // ---- the detail page ----

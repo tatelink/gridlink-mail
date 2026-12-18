@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push: łączenie…</string>
     <string name="settings_push_status_periodic">Sprawdzanie co 30 minut</string>
     <string name="settings_push_status_not_watched">Sprawdzane przy otwarciu aplikacji</string>
-    <string name="settings_account_notifications_unwatched_note">To konto nie jest monitorowane. Włącz „Push dla wszystkich kont”, aby otrzymywać dla niego powiadomienia.</string>
+    <string name="settings_account_notifications_unwatched_note">To konto sprawdza pocztę tylko, gdy Gridlink jest otwarty, więc nie wysyła powiadomień o nowej poczcie.</string>
     <string name="up_picker_title">Dostarczaj powiadomienia przez</string>
     <string name="inbox_delete_folder_recursive_title">Usunąć także podfoldery?</string>
     <string name="inbox_delete_folder_recursive_body">„%1$s” zawiera podfoldery. Wszystkie zostaną usunięte razem z wiadomościami.</string>
@@ -1692,4 +1692,48 @@
         <item quantity="many">Przeniesiono do kosza %1$d wiadomości</item>
         <item quantity="other">Przeniesiono do kosza %1$d wiadomości</item>
     </plurals>
+    <string name="settings_account_delivery_title">Jak to konto odbiera pocztę</string>
+    <string name="settings_account_delivery_dialog_title">Jak %1$s odbiera pocztę</string>
+    <string name="settings_account_delivery_instant">Natychmiast</string>
+    <string name="settings_account_delivery_instant_desc">Poczta pojawia się od razu po nadejściu, przez push lub otwarte połączenie.</string>
+    <string name="settings_account_delivery_periodic">Co 30 minut</string>
+    <string name="settings_account_delivery_periodic_desc">Sprawdza pocztę co 30 minut. Bez połączenia w tle.</string>
+    <string name="settings_account_delivery_on_open">Tylko gdy otwieram Gridlink</string>
+    <string name="settings_account_delivery_on_open_desc">Sprawdza, gdy aplikacja jest otwarta. Bez powiadomień o nowej poczcie dla tego konta.</string>
+    <string name="settings_instant_accounts_title">Konta z pocztą natychmiast</string>
+    <string name="settings_instant_accounts_summary">%1$s. Wybierz w każdym koncie.</string>
+    <string name="settings_instant_accounts_none">Brak</string>
+    <string name="settings_account_linked_unwatched_note">To konto działa jak konto, przez które się loguje, a ono sprawdza pocztę tylko, gdy Gridlink jest otwarty. Zmień to na stronie tamtego konta.</string>
+    <string name="settings_account_linked_follows_note">Odbiera pocztę tak samo jak konto, przez które się loguje.</string>
+    <string name="settings_instant_accounts_saver">Oszczędzanie baterii jest włączone, więc konta z pocztą natychmiast sprawdzają pocztę co 30 minut.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d z %2$d konta. Wybierz w każdym koncie.</item>
+        <item quantity="few">%1$d z %2$d kont. Wybierz w każdym koncie.</item>
+        <item quantity="many">%1$d z %2$d kont. Wybierz w każdym koncie.</item>
+        <item quantity="other">%1$d z %2$d konta. Wybierz w każdym koncie.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Wstaw obraz</string>
+    <string name="gl_compose_picture_label">Obraz</string>
+    <string name="gl_compose_picture_small">Mały</string>
+    <string name="gl_compose_picture_medium">Średni</string>
+    <string name="gl_compose_picture_large">Duży</string>
+    <string name="gl_compose_picture_original">Oryginalny</string>
+    <string name="gl_compose_picture_more">Opcje obrazu</string>
+    <string name="gl_compose_picture_too_small">Większy niż sam obraz</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Zastąp obraz</string>
+    <string name="gl_compose_picture_describe">Opis obrazu</string>
+    <string name="gl_compose_picture_describe_save">Zapisz</string>
+    <string name="gl_compose_picture_describe_note">Odczytywany przez czytniki ekranu i pokazywany, gdy obraz się nie wczyta.</string>
+    <string name="gl_compose_picture_as_attachment">Wyślij jako załącznik</string>
+    <string name="gl_compose_picture_remove">Usuń obraz</string>
+    <string name="gl_compose_picture_removed">Usunięto obraz</string>
+    <string name="gl_compose_picture_undo">Cofnij</string>
+    <string name="gl_compose_picture_failed">Nie udało się dodać obrazu.</string>
+    <string name="gl_compose_picture_too_big">Ten obraz ma ponad 25 MB.</string>
+    <string name="gl_compose_picture_file_name">obraz</string>
+    <string name="gl_thread_send_later_no_pictures">Wyślij później nie obsługuje jeszcze obrazów. Wyślij teraz lub usuń obrazy.</string>
+    <string name="gl_thread_send_missing_picture">Obrazu z tej wiadomości nie ma już na tym telefonie. Usuń go i dodaj ponownie.</string>
+    <string name="settings_account_linked_legacy_note">Obecnie tylko konto, którego używasz, dostaje powiadomienia o nowej poczcie. Aby to zmienić, wybierz sposób odbierania poczty na koncie, przez które się loguje.</string>
 </resources>

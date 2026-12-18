@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push: Verbindung wird aufgebaut…</string>
     <string name="settings_push_status_periodic">Abruf alle 30 Minuten</string>
     <string name="settings_push_status_not_watched">Wird beim Öffnen der App geprüft</string>
-    <string name="settings_account_notifications_unwatched_note">Dieses Konto wird nicht überwacht. Aktiviere „Push für alle Konten“, um Benachrichtigungen dafür zu erhalten.</string>
+    <string name="settings_account_notifications_unwatched_note">Dieses Konto sucht nur nach E-Mails, während Gridlink geöffnet ist, und sendet daher keine Benachrichtigungen.</string>
     <string name="up_picker_title">Benachrichtigungen zustellen über</string>
     <string name="inbox_delete_folder_recursive_title">Auch Unterordner löschen?</string>
     <string name="inbox_delete_folder_recursive_body">„%1$s“ enthält Unterordner. Sie werden alle mitsamt ihren Nachrichten gelöscht.</string>
@@ -1604,4 +1604,46 @@
         <item quantity="one">In den Papierkorb verschoben</item>
         <item quantity="other">%1$d Nachrichten in den Papierkorb verschoben</item>
     </plurals>
+    <string name="settings_account_delivery_title">So erhält dieses Konto E-Mails</string>
+    <string name="settings_account_delivery_dialog_title">So erhält %1$s E-Mails</string>
+    <string name="settings_account_delivery_instant">Sofort</string>
+    <string name="settings_account_delivery_instant_desc">E-Mails kommen an, sobald sie eintreffen, per Push oder über eine offene Verbindung.</string>
+    <string name="settings_account_delivery_periodic">Alle 30 Minuten</string>
+    <string name="settings_account_delivery_periodic_desc">Sucht alle 30 Minuten nach E-Mails. Keine Verbindung im Hintergrund.</string>
+    <string name="settings_account_delivery_on_open">Nur wenn ich Gridlink öffne</string>
+    <string name="settings_account_delivery_on_open_desc">Sucht, während die App geöffnet ist. Keine Benachrichtigungen für dieses Konto.</string>
+    <string name="settings_instant_accounts_title">Konten mit „Sofort“</string>
+    <string name="settings_instant_accounts_summary">%1$s. In jedem Konto einstellbar.</string>
+    <string name="settings_instant_accounts_none">Keine</string>
+    <string name="settings_account_linked_unwatched_note">Dieses Konto folgt dem Konto, über das es angemeldet ist, und dieses sucht nur nach E-Mails, während Gridlink geöffnet ist. Ändere das auf der Seite jenes Kontos.</string>
+    <string name="settings_account_linked_follows_note">Erhält E-Mails auf dieselbe Weise wie das Konto, über das es angemeldet ist.</string>
+    <string name="settings_instant_accounts_saver">Energiesparen ist an, daher suchen Konten mit „Sofort“ stattdessen alle 30 Minuten nach E-Mails.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d von %2$d Konto. In jedem Konto einstellbar.</item>
+        <item quantity="other">%1$d von %2$d Konten. In jedem Konto einstellbar.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Bild einfügen</string>
+    <string name="gl_compose_picture_label">Bild</string>
+    <string name="gl_compose_picture_small">Klein</string>
+    <string name="gl_compose_picture_medium">Mittel</string>
+    <string name="gl_compose_picture_large">Groß</string>
+    <string name="gl_compose_picture_original">Original</string>
+    <string name="gl_compose_picture_more">Bildoptionen</string>
+    <string name="gl_compose_picture_too_small">Größer als das Bild selbst</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Bild ersetzen</string>
+    <string name="gl_compose_picture_describe">Bildbeschreibung</string>
+    <string name="gl_compose_picture_describe_save">Speichern</string>
+    <string name="gl_compose_picture_describe_note">Wird von Screenreadern vorgelesen und angezeigt, wenn das Bild nicht lädt.</string>
+    <string name="gl_compose_picture_as_attachment">Stattdessen als Anhang senden</string>
+    <string name="gl_compose_picture_remove">Bild entfernen</string>
+    <string name="gl_compose_picture_removed">Bild entfernt</string>
+    <string name="gl_compose_picture_undo">Rückgängig</string>
+    <string name="gl_compose_picture_failed">Das Bild konnte nicht hinzugefügt werden.</string>
+    <string name="gl_compose_picture_too_big">Das Bild ist größer als 25 MB.</string>
+    <string name="gl_compose_picture_file_name">bild</string>
+    <string name="gl_thread_send_later_no_pictures">„Später senden“ kann noch keine Bilder mitnehmen. Sende jetzt oder entferne die Bilder.</string>
+    <string name="gl_thread_send_missing_picture">Ein Bild in dieser Nachricht ist nicht mehr auf diesem Telefon. Entferne es und füge es erneut hinzu.</string>
+    <string name="settings_account_linked_legacy_note">Im Moment erhält nur das Konto, das du gerade nutzt, Benachrichtigungen. Um das zu ändern, wähle beim Konto, über das es sich anmeldet, wie E-Mails ankommen.</string>
 </resources>

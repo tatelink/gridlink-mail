@@ -505,8 +505,12 @@ class SettingsScreenTest {
         rule.onNodeWithText("NEW MAIL DELIVERY").assertExists()
         rule.onNodeWithText("How mail arrives").assertExists()
         rule.onNodeWithText("Instant").assertExists()
-        rule.onNodeWithText("NEW MAIL").assertExists()
-        switchFor("Push for all accounts").assertIsOff()
+        // One section now (Gemini review #3): the old NEW MAIL header is gone.
+        rule.onNodeWithText("NEW MAIL").assertDoesNotExist()
+        // The old "Push for all accounts" switch is now a door to the accounts list (each account
+        // picks Instant, Every 30 minutes or Only when I open Gridlink for itself).
+        rule.onNodeWithText("Accounts on Instant").assertExists()
+        rule.onNodeWithText("Choose in each account.", substring = true).assertExists()
         rule.onNodeWithText("NOTIFICATION CONTENT").assertExists()
         rule.onNodeWithText("What notifications show").assertExists()
         rule.onNodeWithText("Sender and subject").assertExists()
@@ -550,10 +554,11 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun notifications_pushForAllAccounts_switchesOn() {
+    fun notifications_accountsOnInstant_opensTheAccountsList() {
         show(route = "notifications")
-        toggle("Push for all accounts")
-        switchFor("Push for all accounts").assertIsOn()
+        rule.onNodeWithText("Accounts on Instant").performClick()
+        rule.onNodeWithText("Add account").assertExists()
+        rule.onNodeWithText("Accounts on Instant").assertDoesNotExist()
     }
 
     // ---- Privacy & security ----

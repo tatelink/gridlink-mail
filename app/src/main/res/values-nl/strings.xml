@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push: verbinden…</string>
     <string name="settings_push_status_periodic">Controle elke 30 minuten</string>
     <string name="settings_push_status_not_watched">Gecontroleerd bij het openen van de app</string>
-    <string name="settings_account_notifications_unwatched_note">Dit account wordt niet bewaakt. Schakel ‘Push voor alle accounts’ in om er meldingen voor te krijgen.</string>
+    <string name="settings_account_notifications_unwatched_note">Dit account controleert alleen op mail terwijl Gridlink open is en geeft dus geen meldingen voor nieuwe mail.</string>
     <string name="up_picker_title">Meldingen bezorgen via</string>
     <string name="inbox_delete_folder_recursive_title">Ook submappen verwijderen?</string>
     <string name="inbox_delete_folder_recursive_body">"%1$s" bevat submappen. Ze worden allemaal verwijderd, samen met hun berichten.</string>
@@ -1607,4 +1607,46 @@
         <item quantity="one">Naar de prullenbak verplaatst</item>
         <item quantity="other">%1$d berichten naar de prullenbak verplaatst</item>
     </plurals>
+    <string name="settings_account_delivery_title">Hoe dit account mail ontvangt</string>
+    <string name="settings_account_delivery_dialog_title">Hoe %1$s mail ontvangt</string>
+    <string name="settings_account_delivery_instant">Direct</string>
+    <string name="settings_account_delivery_instant_desc">Mail komt binnen zodra die aankomt, via push of een open verbinding.</string>
+    <string name="settings_account_delivery_periodic">Elke 30 minuten</string>
+    <string name="settings_account_delivery_periodic_desc">Controleert elke 30 minuten op mail. Geen verbinding op de achtergrond.</string>
+    <string name="settings_account_delivery_on_open">Alleen als ik Gridlink open</string>
+    <string name="settings_account_delivery_on_open_desc">Controleert terwijl de app open is. Geen meldingen voor nieuwe mail voor dit account.</string>
+    <string name="settings_instant_accounts_title">Accounts op Direct</string>
+    <string name="settings_instant_accounts_summary">%1$s. Kies dit per account.</string>
+    <string name="settings_instant_accounts_none">Geen</string>
+    <string name="settings_account_linked_unwatched_note">Dit account volgt het account waarmee het inlogt, en dat controleert alleen op mail terwijl Gridlink open is. Wijzig dat op de pagina van dat account.</string>
+    <string name="settings_account_linked_follows_note">Ontvangt mail op dezelfde manier als het account waarmee het inlogt.</string>
+    <string name="settings_instant_accounts_saver">Batterijbesparing staat aan, dus accounts op Direct controleren in plaats daarvan elke 30 minuten.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d van %2$d account. Kies dit per account.</item>
+        <item quantity="other">%1$d van %2$d accounts. Kies dit per account.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Afbeelding invoegen</string>
+    <string name="gl_compose_picture_label">Afbeelding</string>
+    <string name="gl_compose_picture_small">Klein</string>
+    <string name="gl_compose_picture_medium">Middel</string>
+    <string name="gl_compose_picture_large">Groot</string>
+    <string name="gl_compose_picture_original">Origineel</string>
+    <string name="gl_compose_picture_more">Afbeeldingsopties</string>
+    <string name="gl_compose_picture_too_small">Groter dan de afbeelding zelf</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Afbeelding vervangen</string>
+    <string name="gl_compose_picture_describe">Beschrijving van afbeelding</string>
+    <string name="gl_compose_picture_describe_save">Opslaan</string>
+    <string name="gl_compose_picture_describe_note">Wordt voorgelezen door schermlezers en getoond als de afbeelding niet laadt.</string>
+    <string name="gl_compose_picture_as_attachment">Toch als bijlage versturen</string>
+    <string name="gl_compose_picture_remove">Afbeelding verwijderen</string>
+    <string name="gl_compose_picture_removed">Afbeelding verwijderd</string>
+    <string name="gl_compose_picture_undo">Ongedaan maken</string>
+    <string name="gl_compose_picture_failed">Kon die afbeelding niet toevoegen.</string>
+    <string name="gl_compose_picture_too_big">Die afbeelding is groter dan 25 MB.</string>
+    <string name="gl_compose_picture_file_name">afbeelding</string>
+    <string name="gl_thread_send_later_no_pictures">Later verzenden kan nog geen afbeeldingen meenemen. Verstuur nu of verwijder de afbeeldingen.</string>
+    <string name="gl_thread_send_missing_picture">Een afbeelding in dit bericht staat niet meer op deze telefoon. Verwijder hem en voeg hem opnieuw toe.</string>
+    <string name="settings_account_linked_legacy_note">Op dit moment krijgt alleen het account dat je gebruikt meldingen voor nieuwe mail. Kies bij het account waarmee het inlogt hoe mail binnenkomt om dat te veranderen.</string>
 </resources>

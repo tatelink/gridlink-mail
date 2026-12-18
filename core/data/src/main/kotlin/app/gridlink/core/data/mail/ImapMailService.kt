@@ -10,6 +10,7 @@ import app.gridlink.core.data.db.MailboxEntity
 import app.gridlink.core.imap.ImapClient
 import app.gridlink.core.imap.ImapException
 import app.gridlink.core.imap.ImapFlagChange
+import app.gridlink.core.imap.ImapFolder
 import app.gridlink.core.imap.ImapIdleConnection
 import app.gridlink.core.imap.ImapMailboxStatus
 import app.gridlink.core.imap.ImapMessage
@@ -471,17 +472,7 @@ class ImapMailService(
      */
     suspend fun listMailboxes(credentials: AccountCredentials): List<MailboxEntity> =
         withSession(credentials) { session ->
-            session.listFolders().mapIndexed { index, folder ->
-                MailboxEntity(
-                    accountId = credentials.id,
-                    id = folder.path,
-                    name = folder.name,
-                    role = folder.role,
-                    sortOrder = rolePriority(folder.role) * 1000 + index,
-                    totalEmails = 0,
-                    unreadEmails = 0,
-                )
-            }
+            imapMailboxEntities(credentials.id, session.listFolders(), ::rolePriority)
         }
 
     /**
@@ -507,17 +498,7 @@ class ImapMailService(
         var observedPoint: Pair<String, ImapMailboxStatus>? = null
         val load = withSession(credentials) { session ->
             val folders = session.listFolders()
-            val mailboxes = folders.mapIndexed { index, folder ->
-                MailboxEntity(
-                    accountId = credentials.id,
-                    id = folder.path,
-                    name = folder.name,
-                    role = folder.role,
-                    sortOrder = rolePriority(folder.role) * 1000 + index,
-                    totalEmails = 0,
-                    unreadEmails = 0,
-                )
-            }
+            val mailboxes = imapMailboxEntities(credentials.id, folders, ::rolePriority)
             val target = folders.firstOrNull { it.path == requestedMailboxId }
                 ?: folders.firstOrNull { it.role == "inbox" }
                 ?: folders.firstOrNull { it.path.equals("INBOX", ignoreCase = true) }
@@ -980,3 +961,50 @@ internal inline fun backgroundInboxUnread(read: () -> Int?): Int? =
         // A refusal is an answer, not a failure: the stored count simply stays as it was.
         null
     }
+
+/**
+ * An IMAP folder listing as cached folder rows, nested and ordered the way the folder tree draws them.
+ *
+ * IMAP has no parent field: a folder's parent is its path up to the last hierarchy delimiter. Rows
+ * used to be written with no parent at all, so every subfolder showed up at the top level under its
+ * short name, and user folders came in the server's LIST order rather than A to Z (asked for by a
+ * user with 15 accounts, 12-17-2026). Now:
+ *  - [MailboxEntity.parentId] is the nearest LISTED ancestor. A container the parser dropped
+ *    (Gmail's `\Noselect` "[Gmail]") is skipped over, so its children come up a level, as before.
+ *  - Nothing nests under INBOX. Courier-style servers keep every folder at `INBOX.<name>`, and
+ *    hiding all of them inside the Inbox row would look like they had vanished.
+ *  - [MailboxEntity.sortOrder] carries the role rank only, so folders of the same kind fall through
+ *    to the tree's name order, which is A to Z at every level.
+ */
+internal fun imapMailboxEntities(
+    accountId: String,
+    folders: List<ImapFolder>,
+    rolePriority: (String?) -> Int,
+): List<MailboxEntity> {
+    val listed = folders.mapTo(HashSet()) { it.path }
+    return folders.map { folder ->
+        MailboxEntity(
+            accountId = accountId,
+            id = folder.path,
+            name = folder.name,
+            role = folder.role,
+            parentId = imapParentPath(folder.path, folder.delimiter, listed),
+            sortOrder = rolePriority(folder.role) * 1000,
+            totalEmails = 0,
+            unreadEmails = 0,
+        )
+    }
+}
+
+/** The nearest listed ancestor of [path] split on [delimiter], or null for a top-level folder. See [imapMailboxEntities]. */
+internal fun imapParentPath(path: String, delimiter: String, listed: Set<String>): String? {
+    if (delimiter.isEmpty()) return null
+    var candidate = path
+    while (true) {
+        val cut = candidate.lastIndexOf(delimiter)
+        if (cut <= 0) return null
+        candidate = candidate.substring(0, cut)
+        if (candidate.equals("INBOX", ignoreCase = true)) return null
+        if (candidate in listed) return candidate
+    }
+}

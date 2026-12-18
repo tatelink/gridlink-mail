@@ -23,6 +23,16 @@ private val TAG_LI = Regex("<li(?: value=\"(\\d{1,4})\")?>")
 private val TAG_BR = Regex("<br\\s*/?>")
 
 /**
+ * Exactly the `<img>` [pictureHtml] writes, and nothing looser: a picture this composer put in a
+ * saved draft comes back as a picture, and any other image makes the whole parse give up like any
+ * other tag it does not know (the draft then opens as plain text, as it always did).
+ */
+private val TAG_IMG = Regex(
+    "<img src=\"cid:([^\"]*)\" alt=\"([^\"]*)\"(?: width=\"\\d+\")? " +
+        "style=\"display:block;width:(\\d+)%(?:;max-width:\\d+px)?;height:auto;border:0\">",
+)
+
+/**
  * A single forward pass. Every match is anchored at the cursor with [Regex.matchAt] and
  * [String.startsWith]`(prefix, at)` rather than by slicing what is left, so a long draft costs one
  * pass and not one copy of the tail per tag.
@@ -30,6 +40,7 @@ private val TAG_BR = Regex("<br\\s*/?>")
 private class FormattedHtmlParser(private val html: String) {
     private val text = StringBuilder()
     private val spans = mutableListOf<GridlinkSpan>()
+    private val pictures = mutableListOf<GridlinkPicture>()
 
     /** Marks opened but not yet closed, each remembering the offset it opened at. */
     private val open = mutableListOf<Pair<GridlinkMark, Pair<String, Int>>>()
@@ -52,7 +63,12 @@ private class FormattedHtmlParser(private val html: String) {
             val br = TAG_BR.matchAt(html, at)
             val anchor = TAG_A.matchAt(html, at)
             val ol = TAG_OL.matchAt(html, at)
+            val img = TAG_IMG.matchAt(html, at)
             when {
+                img != null -> {
+                    at += img.value.length
+                    picture(img)
+                }
                 br != null -> {
                     at += br.value.length
                     // A <br> straight after a block IS that block's line ending, not a second one:
@@ -93,8 +109,37 @@ private class FormattedHtmlParser(private val html: String) {
             }
         }
         if (open.isNotEmpty()) return null
+        // A picture last in the body gets the empty line under it the composer keeps (Gemini review).
+        if (text.isNotEmpty() && text.last() == GRIDLINK_PICTURE_CHAR) text.append('\n')
         val out = text.toString()
-        return GridlinkBody(out, normalizeSpans(spans, out.length))
+        return GridlinkBody(out, normalizeSpans(spans, out.length), pictures.toList())
+    }
+
+    /**
+     * A picture on its own line. Its size comes back from the width share; full width reads as
+     * ORIGINAL because the file a saved draft holds IS the picture now (the larger original is not
+     * kept), so nothing bigger than it can be offered without enlarging it.
+     */
+    private fun picture(img: MatchResult) {
+        separate()
+        if (text.isNotEmpty() && text.last() != '\n') text.append('\n')
+        // Two pictures in a row (another app's draft) get the empty line this composer keeps
+        // between them, so the caret always has a line of its own (Gemini review).
+        if (text.length >= 2 && text[text.length - 2] == GRIDLINK_PICTURE_CHAR) text.append('\n')
+        text.append(GRIDLINK_PICTURE_CHAR)
+        val size = when (img.groupValues[3].toIntOrNull()) {
+            GridlinkPictureSize.SMALL.percent -> GridlinkPictureSize.SMALL
+            GridlinkPictureSize.MEDIUM.percent -> GridlinkPictureSize.MEDIUM
+            else -> GridlinkPictureSize.ORIGINAL
+        }
+        pictures.add(
+            GridlinkPicture(
+                cid = unescapeEntities(img.groupValues[1]),
+                size = size,
+                alt = unescapeEntities(img.groupValues[2]),
+            ),
+        )
+        blockJustClosed = true
     }
 
     /** Consume one run of literal text. Fails on a stray `>`, which our own output never emits. */

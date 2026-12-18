@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.gridlink.container
+import app.gridlink.core.data.account.AccountDelivery
 import app.gridlink.core.data.account.K9SettingsImporter
 import app.gridlink.core.data.settings.APP_ICON_DEFAULT
 import app.gridlink.core.data.settings.AppIcon
@@ -416,6 +417,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setNotificationContent(mode: NotificationContent) {
         viewModelScope.launch { settings.setNotificationContent(mode) }
     }
+
+    /** Names of the accounts set to Instant, for the summary line on the Notifications screen. */
+    fun instantAccountLabels(): List<String> = store.accounts()
+        .filter { !it.isLinked && store.deliveryFor(it.id) == AccountDelivery.INSTANT }
+        .map { it.label() }
+
+    /** How many accounts have their own delivery choice (sub-accounts follow their login). */
+    fun standaloneAccountCount(): Int = store.accounts().count { !it.isLinked }
 
     fun setPushAllAccounts(value: Boolean) {
         store.setPushAllAccounts(value)

@@ -60,6 +60,8 @@ data class StoredAccount(
     val syncSelection: SyncSelection = SyncSelection(),
     /** Whether new-mail notifications fire for this account (per-account opt-out). */
     val notificationsEnabled: Boolean = true,
+    /** How this account gets new mail; null = never chosen, see [resolveDelivery]. */
+    val delivery: AccountDelivery? = null,
     /**
      * Extra folders watched for new mail, by mailbox id (JMAP id / IMAP path).
      * The Inbox is always watched and never stored here; empty = inbox only.

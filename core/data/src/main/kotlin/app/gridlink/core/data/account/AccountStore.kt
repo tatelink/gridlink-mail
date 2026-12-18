@@ -313,6 +313,33 @@ class AccountStore(context: Context) {
         smtpPort: Int = 587,
         smtpSecurity: ConnectionSecurity = ConnectionSecurity.STARTTLS,
     ): String {
+        // A second sign-in for a mailbox already stored is a fresh token for THAT account, never a
+        // twin of it (GitHub #48): the tokens are re-attached, a refused password flag is cleared,
+        // and it becomes current exactly as a new one would.
+        findOAuthTwin(accounts(), protocol, server, imapHost, username)?.let { twin ->
+            writePassword(twin.id, refreshToken)
+            saveAccounts(
+                accounts().map {
+                    if (it.id != twin.id) {
+                        it
+                    } else {
+                        it.copy(
+                            username = username.trim(),
+                            accountName = accountName.ifBlank { it.accountName },
+                            authType = AuthType.OAUTH,
+                            oauthAccessToken = accessToken,
+                            oauthAccessExpiresAt = accessExpiresAtMillis,
+                            oauthTokenEndpoint = tokenEndpoint,
+                            oauthClientId = clientId,
+                            authRejected = false,
+                            importPending = false,
+                        ).withConnection(server, imapHost, imapPort, imapSecurity, smtpHost, smtpPort, smtpSecurity)
+                    }
+                },
+            )
+            prefs.edit().putString(KEY_CURRENT, twin.id).apply()
+            return twin.id
+        }
         val id = UUID.randomUUID().toString()
         writePassword(id, refreshToken)
         val account = StoredAccount(
@@ -1109,6 +1136,77 @@ class AccountStore(context: Context) {
     fun pushAllAccounts(): Boolean = prefs.getBoolean(KEY_PUSH_ALL, false)
     fun setPushAllAccounts(value: Boolean) = prefs.edit().putBoolean(KEY_PUSH_ALL, value).apply()
 
+    /** Whether the user has chosen a delivery for any account, so the old global switch no longer decides. */
+    fun perAccountDelivery(): Boolean = prefs.getBoolean(KEY_PER_ACCOUNT_DELIVERY, false)
+
+    /**
+     * How [id] gets new mail right now. See [resolveDelivery].
+     *
+     * A linked sub-account (issue #31) has no choice of its own and no control on its page: it rides
+     * its login's connection, so it follows the login. Before anyone has chosen, the old rule still
+     * covers it in its own right too (current account, or push-all on), so switching to a
+     * sub-account keeps it checked exactly as 2.1.11 did. Found by the Gemini review 12-17-2026: a
+     * sub-account frozen at "only when I open" with no way to change it.
+     */
+    fun deliveryFor(id: String): AccountDelivery {
+        val account = account(id)
+        val perAccount = perAccountDelivery()
+        val owner = account?.takeIf { it.isLinked }?.loginId
+            ?.takeIf { it.isNotBlank() && it != id }
+            ?.let { account(it) }
+            ?.takeIf { !it.isLinked }
+        if (owner != null) {
+            // Before anyone chose: exactly 2.1.11's rule for this account itself. After: its login's.
+            if (!perAccount) {
+                return resolveDelivery(null, id, currentId(), pushAllAccounts(), perAccount = false)
+            }
+            return deliveryFor(owner.id)
+        }
+        return resolveDelivery(account?.delivery, id, currentId(), pushAllAccounts(), perAccount)
+    }
+
+    /**
+     * Choose how [id] gets new mail.
+     *
+     * The first choice ever made freezes every other account at what it was getting until then, so
+     * picking Instant for one account cannot quietly take push away from the current one (or hand it
+     * to all of them) the next time the user switches accounts.
+     */
+    @Synchronized
+    fun setDelivery(id: String, delivery: AccountDelivery) {
+        // A linked sub-account follows its login (see [deliveryFor]) and is never frozen on its own.
+        if (accounts().none { it.id == id && !it.isLinked }) return
+        val current = currentId()
+        val pushAll = pushAllAccounts()
+        val perAccount = perAccountDelivery()
+        // If the current account is a sub-account it was Instant under the old rule; from now on it
+        // follows its login, so the login is frozen at Instant to keep it that way (Gemini review #2).
+        val currentLogin = accounts().firstOrNull { it.id == current && it.isLinked }?.loginId
+            ?.takeIf { !perAccount }
+        saveAccounts(
+            accounts().map {
+                when {
+                    it.id == id -> it.copy(delivery = delivery)
+                    it.isLinked -> it
+                    it.delivery == null && it.id == currentLogin -> it.copy(delivery = AccountDelivery.INSTANT)
+                    it.delivery == null -> it.copy(
+                        delivery = resolveDelivery(null, it.id, current, pushAll, perAccount),
+                    )
+                    else -> it
+                }
+            },
+        )
+        prefs.edit().putBoolean(KEY_PER_ACCOUNT_DELIVERY, true).apply()
+    }
+
+    /** Every account checked in the background at all (INSTANT or PERIODIC). */
+    fun watchedCredentials(): List<AccountCredentials> =
+        allCredentials().filter { deliveryFor(it.id) != AccountDelivery.ON_OPEN }
+
+    /** Every account that should hold a live connection or UnifiedPush (INSTANT). */
+    fun instantCredentials(): List<AccountCredentials> =
+        allCredentials().filter { deliveryFor(it.id) == AccountDelivery.INSTANT }
+
     // ---- app-lock preference ----
 
     fun appLockEnabled(): Boolean = prefs.getBoolean(KEY_APP_LOCK, false)
@@ -1198,6 +1296,7 @@ class AccountStore(context: Context) {
         const val KEY_ACCOUNTS = "accounts"
         const val KEY_CURRENT = "current"
         const val KEY_PUSH_ALL = "push_all_accounts"
+        const val KEY_PER_ACCOUNT_DELIVERY = "per_account_delivery"
         const val KEY_APP_LOCK = "app_lock_enabled"
         const val KEY_CALENDAR_PREFS = "calendar_prefs"
 
@@ -1228,4 +1327,29 @@ internal fun withInboxUnread(
     } else {
         it
     }
+}
+
+/**
+ * This account with the connection settings a fresh sign-in arrived with (GitHub #48 follow-up,
+ * Gemini review #2): signing in again to fix a wrong port or a missing SMTP server must not keep
+ * the broken values. Blank hosts mean "not given" and keep what was stored.
+ */
+private fun StoredAccount.withConnection(
+    server: String,
+    imapHost: String,
+    imapPort: Int,
+    imapSecurity: ConnectionSecurity,
+    smtpHost: String,
+    smtpPort: Int,
+    smtpSecurity: ConnectionSecurity,
+): StoredAccount {
+    var out = this
+    if (server.isNotBlank()) out = out.copy(server = server.trim())
+    if (imapHost.isNotBlank()) {
+        out = out.copy(imapHost = imapHost.trim(), imapPort = imapPort, imapSecurity = imapSecurity)
+    }
+    if (smtpHost.isNotBlank()) {
+        out = out.copy(smtpHost = smtpHost.trim(), smtpPort = smtpPort, smtpSecurity = smtpSecurity)
+    }
+    return out
 }

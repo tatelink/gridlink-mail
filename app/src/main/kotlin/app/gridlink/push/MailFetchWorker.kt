@@ -14,6 +14,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.gridlink.container
 import app.gridlink.core.data.account.AccountCredentials
+import app.gridlink.core.data.account.AccountDelivery
 import app.gridlink.core.data.account.AccountStore
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.mail.SignInFailure
@@ -41,7 +42,7 @@ class MailFetchWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val container = (applicationContext as Application).container
         val store = container.accountStore
-        val watched = if (store.pushAllAccounts()) store.allCredentials() else listOfNotNull(store.load())
+        val watched = store.watchedCredentials()
         // 🔴 A refused credential is skipped entirely, not polled and logged. This worker runs every
         // 30 minutes forever, so an account whose password has changed server-side would otherwise
         // spend the rest of the install failing to log in on a timer — which is what gets a device
@@ -57,12 +58,24 @@ class MailFetchWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // per-folder baselines dedupe against push-driven fetches, cost is one delta.
         val up = container.unifiedPushManager
         up.reconcileDistributorPresence()
+        // Moved off Instant: a UnifiedPush teardown that failed in [PushController.apply] (offline at
+        // the time) is retried here for EVERY such account, including "only when I open" ones this
+        // worker never polls, so the server stops waking the phone for them (Gemini review #2).
+        store.allCredentials()
+            .filter { store.deliveryFor(it.id) != AccountDelivery.INSTANT }
+            .filter { up.isActive(it.id) || up.isPending(it.id) }
+            .forEach { c ->
+                runCatching { up.teardown(c) }
+                    .onFailure { Log.w(TAG, "UnifiedPush teardown failed for ${c.id}", it) }
+            }
         for (credentials in accounts) {
             // FAILED registrations retry on this cadence (cooldown inside the manager).
-            runCatching { up.ensureRegistered(credentials) }
-                .onFailure { Log.w(TAG, "UnifiedPush register check failed for ${credentials.id}", it) }
-            runCatching { up.renewIfNeeded(credentials) }
-                .onFailure { Log.w(TAG, "UnifiedPush renew check failed for ${credentials.id}", it) }
+            if (store.deliveryFor(credentials.id) == AccountDelivery.INSTANT) {
+                runCatching { up.ensureRegistered(credentials) }
+                    .onFailure { Log.w(TAG, "UnifiedPush register check failed for ${credentials.id}", it) }
+                runCatching { up.renewIfNeeded(credentials) }
+                    .onFailure { Log.w(TAG, "UnifiedPush renew check failed for ${credentials.id}", it) }
+            }
             if (up.isActive(credentials.id)) {
                 runCatching { FetchAndNotify.run(applicationContext, credentials) }
                     .onFailure {

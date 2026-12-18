@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import app.gridlink.R
 import app.gridlink.container
 import app.gridlink.core.data.account.AccountCredentials
+import app.gridlink.core.data.account.AccountDelivery
 import app.gridlink.core.data.account.AuthType
 import app.gridlink.core.data.account.ConnectionSecurity
 import app.gridlink.core.data.account.MailEndpoint
@@ -148,8 +149,20 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
 
     /** Whether this account is watched for new mail (the current account, or push-for-all is on).
      *  An unwatched account's notifications toggle is inert, so the UI greys it (issue A8). */
-    fun isWatched(id: String): Boolean =
-        PushController.isWatched(id, store.currentId(), store.pushAllAccounts())
+    fun isWatched(id: String): Boolean = store.deliveryFor(id) != AccountDelivery.ON_OPEN
+
+    /** Whether anyone has chosen per account yet; before that, the 2.1.11 rule still applies. */
+    fun perAccountDelivery(): Boolean = store.perAccountDelivery()
+
+    /** How this account gets new mail (support 12-17-2026). */
+    fun delivery(id: String): AccountDelivery = store.deliveryFor(id)
+
+    /** Change how this account gets new mail, then re-arm push so it takes effect at once. */
+    fun setDelivery(id: String, delivery: AccountDelivery) {
+        store.setDelivery(id, delivery)
+        refresh()
+        PushController.apply(getApplication(), userInitiated = true)
+    }
 
     fun syncWindow(id: String): SyncWindow = store.syncWindow(id)
 

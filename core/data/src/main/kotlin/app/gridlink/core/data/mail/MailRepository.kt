@@ -228,6 +228,32 @@ internal fun excludedSearchFolderIds(folders: List<MailboxIdRole>): List<String>
 
 internal val NOT_SEARCHED_ROLES = setOf("trash", "junk", "spam")
 
+/**
+ * The folders a whole-account IMAP search walks: the account's All Mail folder alone when it has
+ * one (SPECIAL-USE `\All`, Gmail's "[Gmail]/All Mail"), every searchable folder otherwise.
+ *
+ * IMAP searches one SELECTed folder at a time, so the walk costs a SELECT and a SEARCH per folder.
+ * On a Gmail account every label is a folder, and a user with 106 of them waited through 106 round
+ * trips on a phone link before the server's answer arrived; in practice he gave up first and
+ * reported that searching "All mail" for a word only found it inside its own folder (support mail,
+ * 12-17-2026). All Mail already holds every message of every label except Trash and Spam, which a
+ * search leaves out anyway, so one folder answers the same question in one round trip, and without
+ * listing the same message once per label it carries.
+ */
+internal fun imapWholeAccountSearchFolders(folders: List<MailboxIdRole>, isGmail: Boolean = true): List<String> =
+    folders.takeIf { isGmail }?.firstOrNull { it.role?.trim()?.lowercase() == "all" }?.let { listOf(it.id) }
+        ?: searchableFolderIds(folders)
+
+/**
+ * Only Gmail's All Mail is known to hold every message EXCEPT Trash and Spam. Other servers can
+ * flag a virtual folder `\All` that includes them (Dovecot's virtual plugin, some bridges), and
+ * searching it would put deleted mail in whole-account results (Gemini review #2, 12-17-2026).
+ */
+internal fun isGmailHost(host: String?): Boolean {
+    val h = host?.trim()?.lowercase().orEmpty()
+    return h == "imap.gmail.com" || h == "imap.googlemail.com"
+}
+
 /** What an action that MOVED NOTHING does with the search-index row — see [noOpEvictionFor]. */
 internal enum class NoOpEviction {
     /** Drop the cached row, LEAVE the index row: the message is still in a folder a search looks at,
@@ -2173,7 +2199,8 @@ class MailRepository(
     /**
      * Validate freshly granted OAuth [tokens] by connecting to [provider]'s IMAP server
      * with XOAUTH2, then persist an IMAP/SMTP account and prime its inbox cache. Throws
-     * (persisting nothing) if the token is rejected.
+     * (persisting nothing) if the token is rejected. A mailbox already stored gets the new tokens
+     * instead of a second account (GitHub #48), and a failed first sync does not fail the sign-in.
      */
     suspend fun addOAuthImapAccount(
         provider: OAuthProvider,
@@ -2224,7 +2251,25 @@ class MailRepository(
             smtpSecurity = provider.smtp.security,
         )
         val credentials = accountStore.credentials(id) ?: error("Account could not be loaded after creation.")
-        val meta = refresh(credentials)
+        // The sign-in itself is proven by now (the server accepted the token above) and the account
+        // is saved. A first sync that fails here is a slow mailbox, not a failed sign-in: Outlook
+        // often needs a moment before it serves a freshly consented mailbox. Reporting it as a
+        // failure sent users back to sign in again, which is how GitHub #48 ended up with two
+        // accounts. Try once more, then leave the inbox to the normal sync, which retries on its own.
+        val meta = runCatching { refresh(credentials) }
+            .recoverCatching {
+                delay(FIRST_SYNC_RETRY_MS)
+                refresh(credentials)
+            }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                android.util.Log.w(
+                    "MailRepository",
+                    "first sync after Outlook sign-in failed; left to the normal sync",
+                    it,
+                )
+            }
+            .getOrNull() ?: return
         accountStore.saveInboxMeta(meta.mailboxId, meta.mailboxName, meta.accountName, meta.unreadCount)
     }
 
@@ -3808,7 +3853,12 @@ class MailRepository(
             val path = if (parentId.isNullOrEmpty()) {
                 name.trim()
             } else {
-                val delim = if (parentId.contains('/')) "/" else if (parentId.contains('.')) "." else "/"
+                // The parent's own delimiter from LIST, as rename and move already do: a guess from
+                // the parent's name fails for a top-level parent on a "." server, and the new folder
+                // came out as a literal "Parent/Child" beside it instead of inside it.
+                val delim = imap.listImapFolders(credentials).firstOrNull { it.path == parentId }
+                    ?.delimiter?.takeIf { it.isNotEmpty() }
+                    ?: if (parentId.contains('/')) "/" else if (parentId.contains('.')) "." else "/"
                 "$parentId$delim${name.trim()}"
             }
             imap.createFolder(credentials, path)
@@ -4371,7 +4421,10 @@ class MailRepository(
             // Folders come from the cache, so "the whole account" really means "every folder the
             // drawer has heard of"; an account whose folders were never synced falls back to the
             // inbox rather than nothing.
-            val known = searchableFolderIds(mailboxDao.searchOrder(credentials.id))
+            val known = imapWholeAccountSearchFolders(
+                mailboxDao.searchOrder(credentials.id),
+                isGmail = isGmailHost(credentials.imap?.host),
+            )
             val folders = known.ifEmpty { listOfNotNull(mailboxDao.idForRole(credentials.id, "inbox")) }
             // Nothing to search at all — not even an inbox id. That is "we looked nowhere", which
             // must never be reported as the confident "No results" the empty state states as a
@@ -6177,3 +6230,6 @@ internal fun jmapFrom(
         ?: fallback.name?.takeIf { it.isNotBlank() && fallback.email.equals(email, ignoreCase = true) }
     return EmailAddress(name = name, email = email)
 }
+
+/** Wait before the one retry of a new OAuth account's first sync (see addOAuthImapAccount). */
+private const val FIRST_SYNC_RETRY_MS = 3_000L

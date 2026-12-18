@@ -58,10 +58,12 @@ data class GridlinkSpan(
 data class GridlinkBody(
     val text: String = "",
     val spans: List<GridlinkSpan> = emptyList(),
+    /** The pictures in [text], in the order their [GRIDLINK_PICTURE_CHAR]s appear. See GridlinkPictures.kt. */
+    val pictures: List<GridlinkPicture> = emptyList(),
 ) {
-    /** True when this body would send exactly as it always did: no marks, no list markers. */
+    /** True when this body would send exactly as it always did: no marks, no list markers, no pictures. */
     val isPlain: Boolean
-        get() = spans.isEmpty() && text.lineSequence().none { lineMarker(it) != null }
+        get() = spans.isEmpty() && pictures.isEmpty() && text.lineSequence().none { lineMarker(it) != null }
 }
 
 /** A body plus where the caret and selection landed, returned by the edits that move text. */
@@ -589,7 +591,16 @@ private fun shiftSpans(
  * The text/plain part. The body as typed, except that a link whose visible text is not its own
  * address gains ` (address)` — otherwise a plain-text reader gets a word with nowhere to go.
  */
-fun formattedPlain(body: GridlinkBody): String {
+fun formattedPlain(body: GridlinkBody): String = withoutPictureChars(formattedPlainText(body))
+
+/**
+ * The plain part has nowhere to put a picture, so its character goes and its line is left empty:
+ * the words around it still read in order. The picture itself still travels as an inline part.
+ */
+private fun withoutPictureChars(text: String): String =
+    if (text.indexOf(GRIDLINK_PICTURE_CHAR) < 0) text else text.replace(GRIDLINK_PICTURE_LINE, "")
+
+private fun formattedPlainText(body: GridlinkBody): String {
     val links = normalizeSpans(body.spans, body.text.length)
         .filter { it.mark == GridlinkMark.LINK }
         .sortedBy { it.start }
@@ -611,6 +622,46 @@ fun formattedPlain(body: GridlinkBody): String {
     return out.toString()
 }
 
+/** [body] split into the lines [formattedHtml] writes, each already turned into its HTML. */
+private fun bodyEntries(body: GridlinkBody): List<Entry> {
+    val text = body.text
+    val spans = normalizeSpans(body.spans, text.length)
+    val entries = mutableListOf<Entry>()
+    var lineStart = 0
+    var pictureIndex = 0
+    while (true) {
+        val nl = text.indexOf('\n', lineStart)
+        val lineEnd = if (nl < 0) text.length else nl
+        val line = text.substring(lineStart, lineEnd)
+        if (line == GRIDLINK_PICTURE_LINE) {
+            // A picture line with no picture behind it (a stray character pasted in) sends nothing.
+            val html = body.pictures.getOrNull(pictureIndex++)?.let(::pictureHtml).orEmpty()
+            entries.add(Entry.Picture(html))
+            if (nl < 0) break
+            lineStart = nl + 1
+            continue
+        }
+        // A picture character that ended up on a text line still owns its picture, so every later
+        // picture keeps its own Content-ID (Gemini review). The composer keeps this from happening.
+        pictureIndex += line.count { it == GRIDLINK_PICTURE_CHAR }
+        val marker = lineMarker(line)
+        val contentStart = lineStart + (marker?.length ?: 0)
+        val html = inlineHtml(text, spans, contentStart, lineEnd).replace(GRIDLINK_PICTURE_LINE, "")
+        entries.add(lineEntry(marker, html, line.isEmpty()))
+        if (nl < 0) break
+        lineStart = nl + 1
+    }
+    return entries
+}
+
+private fun lineEntry(marker: LineMarker?, html: String, blank: Boolean): Entry = when (marker) {
+    null -> Entry.Plain(html, blank)
+    is LineMarker.Bullet -> Entry.Item(html, ordered = false, number = 0)
+    is LineMarker.Ordered -> Entry.Item(html, ordered = true, number = marker.number)
+    is LineMarker.Quote -> Entry.Quote(html)
+    is LineMarker.Heading -> Entry.Heading(html, marker.level)
+}
+
 /**
  * The text/html part.
  *
@@ -620,29 +671,7 @@ fun formattedPlain(body: GridlinkBody): String {
  * stops being true.
  */
 fun formattedHtml(body: GridlinkBody): String {
-    val text = body.text
-    val spans = normalizeSpans(body.spans, text.length)
-    val entries = mutableListOf<Entry>()
-    var lineStart = 0
-    while (true) {
-        val nl = text.indexOf('\n', lineStart)
-        val lineEnd = if (nl < 0) text.length else nl
-        val line = text.substring(lineStart, lineEnd)
-        val marker = lineMarker(line)
-        val contentStart = lineStart + (marker?.length ?: 0)
-        val html = inlineHtml(text, spans, contentStart, lineEnd)
-        entries.add(
-            when (marker) {
-                null -> Entry.Plain(html, line.isEmpty())
-                is LineMarker.Bullet -> Entry.Item(html, ordered = false, number = 0)
-                is LineMarker.Ordered -> Entry.Item(html, ordered = true, number = marker.number)
-                is LineMarker.Quote -> Entry.Quote(html)
-                is LineMarker.Heading -> Entry.Heading(html, marker.level)
-            },
-        )
-        if (nl < 0) break
-        lineStart = nl + 1
-    }
+    val entries = bodyEntries(body)
 
     val out = StringBuilder()
     var i = 0
@@ -650,6 +679,14 @@ fun formattedHtml(body: GridlinkBody): String {
     while (i < entries.size) {
         when (val entry = entries[i]) {
             is Entry.Plain -> {
+                if (previous != null && breakBetween(previous, entry)) out.append("<br>")
+                out.append(entry.html)
+                previous = entry
+                i++
+            }
+
+            is Entry.Picture -> {
+                // A block like a heading: `display:block` breaks the line itself.
                 if (previous != null && breakBetween(previous, entry)) out.append("<br>")
                 out.append(entry.html)
                 previous = entry
@@ -706,6 +743,8 @@ private sealed interface Entry {
     data class Quote(val html: String) : Entry
 
     data class Heading(val html: String, val level: Int) : Entry
+
+    data class Picture(val html: String) : Entry
 }
 
 /**
@@ -815,4 +854,4 @@ private fun closeTag(tag: OpenTag): String = when (tag.mark) {
 }
 
 /** Attribute context needs the quote escaped too, which the shared text escaper does not do. */
-private fun attrEscape(s: String): String = htmlEscape(s).replace("\"", "&quot;")
+internal fun attrEscape(s: String): String = htmlEscape(s).replace("\"", "&quot;")

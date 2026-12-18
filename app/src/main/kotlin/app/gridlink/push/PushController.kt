@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import app.gridlink.container
 import app.gridlink.core.data.account.AccountCredentials
+import app.gridlink.core.data.account.AccountDelivery
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.settings.DeliveryMode
 import app.gridlink.core.jmap.EventSourceNotAdvertisedException
@@ -122,11 +123,16 @@ object PushController {
         return when {
             // Honest status for a linked sub-account: it inherits the login's transport state
             // but the server never pushes its changes there (issue #31) — it is periodic.
+            // Its login set to "only when I open": nothing checks it in the background either.
+            store.account(accountId)?.isLinked == true &&
+                store.deliveryFor(accountId) == AccountDelivery.ON_OPEN -> PushStatus.NotWatched
             store.account(accountId)?.isLinked == true -> PushStatus.Periodic
             // Not watched at all (issue A8): neither the current account nor covered by push-all,
             // so no service connection and no 30-minute worker poll ever touches it. Decided before
             // every connecting/periodic branch below so it can never masquerade as one.
-            !isWatched(accountId, store.currentId(), store.pushAllAccounts()) -> PushStatus.NotWatched
+            store.deliveryFor(accountId) == AccountDelivery.ON_OPEN -> PushStatus.NotWatched
+            // Chosen for this account: the 30-minute check, never a connection.
+            store.deliveryFor(accountId) == AccountDelivery.PERIODIC -> PushStatus.Periodic
             up.isActive(accountId) -> PushStatus.ViaUnifiedPush(up.distributorLabel())
             isBatterySaver(context) -> PushStatus.Periodic
             // An open connection wins over a pending UnifiedPush bring-up: apply() keeps
@@ -158,17 +164,26 @@ object PushController {
         val store = container.accountStore
         val up = container.unifiedPushManager
         up.reconcileDistributorPresence()
-        val watched = if (store.pushAllAccounts()) store.allCredentials() else listOfNotNull(store.load())
+        // Every account checked in the background, INSTANT or every-30-minutes (support 12-17-2026:
+        // each account now chooses, [AccountStore.deliveryFor]); only the INSTANT ones get a live
+        // connection or UnifiedPush.
+        val watched = store.watchedCredentials()
         val accounts = watched.filter { store.notificationsEnabled(it.id) }
+        val instantIds = store.instantCredentials().mapTo(HashSet()) { it.id }
+        // An account moved off Instant must stop being pushed to through UnifiedPush as well,
+        // or its endpoint keeps waking it exactly as before.
+        store.allCredentials()
+            .filter { it.id !in instantIds && (up.isActive(it.id) || up.isPending(it.id)) }
+            .forEach { runCatching { up.teardown(it) } }
         // Kick the UnifiedPush state machine (no-op for IMAP or without a distributor).
-        accounts.forEach { up.ensureRegistered(it) }
+        accounts.filter { it.id in instantIds }.forEach { up.ensureRegistered(it) }
         // An account counts as direct until UnifiedPush is fully ACTIVE — the EventSource
         // stays open through REGISTERING/VERIFYING, so bring-up never gaps delivery (a
         // transient double-trigger is deduped by the notification baselines). In battery
         // saver no account is ever direct: the foreground service never runs and the
         // 30-minute worker carries everything UnifiedPush doesn't.
         val batterySaver = isBatterySaver(appContext)
-        val direct = accounts.filter { transportFor(appContext, it, batterySaver).isDirect }
+        val direct = accounts.filter { it.id in instantIds && transportFor(appContext, it, batterySaver).isDirect }
         val currentId = store.currentId()
         if (direct.isEmpty()) {
             PushService.stop(appContext)
