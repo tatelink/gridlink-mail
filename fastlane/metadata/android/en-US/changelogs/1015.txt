@@ -1,0 +1,8 @@
+Gridlink Mail 2.1.12.
+
+- New: put pictures inside your message, in Small, Medium, Large or Original size. Smaller sizes really shrink the file.
+- New: choose how each account gets new mail: Instant, every 30 minutes, or only when you open the app.
+- IMAP subfolders show under their parent folder.
+- Gmail: an All mail search finds mail in every folder.
+- Fixed: signing in to Outlook could add the same account twice.
+- Send feedback can include details of a recent crash.
