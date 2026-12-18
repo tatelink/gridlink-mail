@@ -279,6 +279,8 @@ fun <T> SettingChoiceRow(
     optionLabel: (T) -> String,
     onSelect: (T) -> Unit,
     optionSubtitle: ((T) -> String?)? = null,
+    /** The dialog's heading when it should say more than the row does, e.g. which account. */
+    dialogTitle: String = title,
 ) {
     var showDialog by remember { mutableStateOf(false) }
     Row(
@@ -302,7 +304,7 @@ fun <T> SettingChoiceRow(
     }
     if (showDialog) {
         SettingChoiceDialog(
-            title = title,
+            title = dialogTitle,
             options = options,
             selected = selected,
             optionLabel = optionLabel,

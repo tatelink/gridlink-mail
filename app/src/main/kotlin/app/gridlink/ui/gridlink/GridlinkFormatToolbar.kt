@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatClear
 import androidx.compose.material.icons.outlined.FormatItalic
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -63,7 +65,9 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.ui.theme.GridlinkDimens
@@ -104,9 +108,16 @@ import app.gridlink.ui.theme.GridlinkType
 data class GridlinkBodyMarks(
     val spans: List<GridlinkSpan>,
     val linkColor: Color,
+    /**
+     * How tall each picture's line is, in the order the picture characters appear (see
+     * GridlinkPictures.kt). The character itself is painted invisible and its line is stretched to
+     * the picture's height, which leaves an empty band in the text exactly where the composer then
+     * draws the picture. A missing entry leaves that line at its ordinary height.
+     */
+    val pictureHeights: List<TextUnit> = emptyList(),
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
-        if (spans.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        if (spans.isEmpty() && pictureHeights.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val length = text.length
         val styled = buildAnnotatedString {
             append(text)
@@ -115,6 +126,18 @@ data class GridlinkBodyMarks(
                 val end = span.end.coerceIn(start, length)
                 if (end <= start) continue
                 addStyle(styleFor(span.mark, linkColor), start, end)
+            }
+            pictureOffsets(text.text).forEachIndexed { index, at ->
+                val height = pictureHeights.getOrNull(index) ?: return@forEachIndexed
+                addStyle(SpanStyle(color = Color.Transparent), at, at + 1)
+                addStyle(
+                    ParagraphStyle(
+                        lineHeight = height,
+                        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+                    ),
+                    at,
+                    at + 1,
+                )
             }
         }
         return TransformedText(styled, OffsetMapping.Identity)
@@ -177,12 +200,28 @@ fun GridlinkFormatToolbar(
     onLink: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Insert a picture at the caret. First on the row, set apart by a divider; absent when null. */
+    onPicture: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onPicture != null) {
+            GridlinkFormatButton(
+                Icons.Outlined.AddPhotoAlternate,
+                stringResource(R.string.gl_compose_picture_insert),
+                active = false,
+                onClick = onPicture,
+            )
+            Box(
+                Modifier
+                    .padding(horizontal = GridlinkSpacing.s4)
+                    .size(width = GridlinkDimens.hairline, height = FORMAT_GLYPH)
+                    .background(GridlinkTheme.colors.divider),
+            )
+        }
         GridlinkFormatButton(Icons.Outlined.FormatBold, stringResource(R.string.gl_compose_format_bold), bold, onBold)
         GridlinkFormatButton(
             Icons.Outlined.FormatItalic,

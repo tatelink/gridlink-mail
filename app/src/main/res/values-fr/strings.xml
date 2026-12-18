@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push : connexion en cours…</string>
     <string name="settings_push_status_periodic">Vérification toutes les 30 minutes</string>
     <string name="settings_push_status_not_watched">Relevé à l’ouverture de l’application</string>
-    <string name="settings_account_notifications_unwatched_note">Ce compte n’est pas surveillé. Activez « Push pour tous les comptes » pour en recevoir les notifications.</string>
+    <string name="settings_account_notifications_unwatched_note">Ce compte ne relève le courrier que lorsque Gridlink est ouvert, il n’envoie donc aucune alerte de nouveau message.</string>
     <string name="up_picker_title">Acheminer les notifications via</string>
     <string name="inbox_delete_folder_recursive_title">Supprimer aussi les sous-dossiers ?</string>
     <string name="inbox_delete_folder_recursive_body">« %1$s » contient des sous-dossiers. Ils seront tous supprimés, ainsi que leurs messages.</string>
@@ -1650,4 +1650,47 @@
         <item quantity="many">%1$d messages déplacés vers la corbeille</item>
         <item quantity="other">%1$d messages déplacés vers la corbeille</item>
     </plurals>
+    <string name="settings_account_delivery_title">Réception du courrier pour ce compte</string>
+    <string name="settings_account_delivery_dialog_title">Réception du courrier pour %1$s</string>
+    <string name="settings_account_delivery_instant">Instantané</string>
+    <string name="settings_account_delivery_instant_desc">Le courrier arrive dès sa réception, par push ou par une connexion ouverte.</string>
+    <string name="settings_account_delivery_periodic">Toutes les 30 minutes</string>
+    <string name="settings_account_delivery_periodic_desc">Relève le courrier toutes les 30 minutes. Aucune connexion en arrière-plan.</string>
+    <string name="settings_account_delivery_on_open">Seulement quand j’ouvre Gridlink</string>
+    <string name="settings_account_delivery_on_open_desc">Relève pendant que l’app est ouverte. Aucune alerte de nouveau message pour ce compte.</string>
+    <string name="settings_instant_accounts_title">Comptes en instantané</string>
+    <string name="settings_instant_accounts_summary">%1$s. À choisir dans chaque compte.</string>
+    <string name="settings_instant_accounts_none">Aucun</string>
+    <string name="settings_account_linked_unwatched_note">Ce compte suit le compte par lequel il se connecte, qui ne relève le courrier que lorsque Gridlink est ouvert. Modifiez cela sur la page de ce compte.</string>
+    <string name="settings_account_linked_follows_note">Reçoit le courrier comme le compte par lequel il se connecte.</string>
+    <string name="settings_instant_accounts_saver">L\'économiseur de batterie est activé : les comptes en instantané relèvent donc le courrier toutes les 30 minutes.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d sur %2$d compte. À choisir dans chaque compte.</item>
+        <item quantity="many">%1$d sur %2$d comptes. À choisir dans chaque compte.</item>
+        <item quantity="other">%1$d sur %2$d comptes. À choisir dans chaque compte.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Insérer une image</string>
+    <string name="gl_compose_picture_label">Image</string>
+    <string name="gl_compose_picture_small">Petite</string>
+    <string name="gl_compose_picture_medium">Moyenne</string>
+    <string name="gl_compose_picture_large">Grande</string>
+    <string name="gl_compose_picture_original">Originale</string>
+    <string name="gl_compose_picture_more">Options de l\'image</string>
+    <string name="gl_compose_picture_too_small">Plus grande que l\'image elle-même</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Remplacer l\'image</string>
+    <string name="gl_compose_picture_describe">Description de l\'image</string>
+    <string name="gl_compose_picture_describe_save">Enregistrer</string>
+    <string name="gl_compose_picture_describe_note">Lue par les lecteurs d\'écran et affichée si l\'image ne se charge pas.</string>
+    <string name="gl_compose_picture_as_attachment">Envoyer plutôt en pièce jointe</string>
+    <string name="gl_compose_picture_remove">Retirer l\'image</string>
+    <string name="gl_compose_picture_removed">Image retirée</string>
+    <string name="gl_compose_picture_undo">Annuler</string>
+    <string name="gl_compose_picture_failed">Impossible d\'ajouter cette image.</string>
+    <string name="gl_compose_picture_too_big">Cette image dépasse 25 Mo.</string>
+    <string name="gl_compose_picture_file_name">image</string>
+    <string name="gl_thread_send_later_no_pictures">L\'envoi programmé ne gère pas encore les images. Envoyez maintenant ou retirez les images.</string>
+    <string name="gl_thread_send_missing_picture">Une image de ce message n\'est plus sur ce téléphone. Retirez-la et ajoutez-la de nouveau.</string>
+    <string name="settings_account_linked_legacy_note">Pour l\'instant, seul le compte que vous utilisez reçoit des alertes de nouveau message. Pour changer cela, choisissez comment arrive le courrier sur le compte par lequel il se connecte.</string>
 </resources>

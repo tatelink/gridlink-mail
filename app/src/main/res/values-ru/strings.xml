@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push: подключение…</string>
     <string name="settings_push_status_periodic">Проверка каждые 30 минут</string>
     <string name="settings_push_status_not_watched">Проверяется при открытии приложения</string>
-    <string name="settings_account_notifications_unwatched_note">Эта учётная запись не отслеживается. Включите «Push для всех аккаунтов», чтобы получать для неё уведомления.</string>
+    <string name="settings_account_notifications_unwatched_note">Эта учётная запись проверяет почту, только пока Gridlink открыт, поэтому не присылает уведомления о новых письмах.</string>
     <string name="up_picker_title">Доставлять уведомления через</string>
     <string name="inbox_delete_folder_recursive_title">Удалить также вложенные папки?</string>
     <string name="inbox_delete_folder_recursive_body">«%1$s» содержит вложенные папки. Все они будут удалены вместе с письмами.</string>
@@ -1695,4 +1695,48 @@
         <item quantity="many">Перемещено в корзину: %1$d писем</item>
         <item quantity="other">Перемещено в корзину: %1$d письма</item>
     </plurals>
+    <string name="settings_account_delivery_title">Как эта учётная запись получает почту</string>
+    <string name="settings_account_delivery_dialog_title">Как %1$s получает почту</string>
+    <string name="settings_account_delivery_instant">Мгновенно</string>
+    <string name="settings_account_delivery_instant_desc">Письма приходят сразу, через push или открытое соединение.</string>
+    <string name="settings_account_delivery_periodic">Каждые 30 минут</string>
+    <string name="settings_account_delivery_periodic_desc">Проверяет почту каждые 30 минут. Без фонового соединения.</string>
+    <string name="settings_account_delivery_on_open">Только когда я открываю Gridlink</string>
+    <string name="settings_account_delivery_on_open_desc">Проверяет, пока приложение открыто. Без уведомлений о новых письмах для этой учётной записи.</string>
+    <string name="settings_instant_accounts_title">Учётные записи с мгновенной почтой</string>
+    <string name="settings_instant_accounts_summary">%1$s. Выбирается в каждой учётной записи.</string>
+    <string name="settings_instant_accounts_none">Нет</string>
+    <string name="settings_account_linked_unwatched_note">Эта учётная запись следует за учётной записью, через которую выполняется вход, а та проверяет почту, только пока Gridlink открыт. Измените это на её странице.</string>
+    <string name="settings_account_linked_follows_note">Получает почту так же, как учётная запись, через которую выполняется вход.</string>
+    <string name="settings_instant_accounts_saver">Включена экономия заряда, поэтому учётные записи с мгновенной почтой проверяются каждые 30 минут.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d из %2$d учётной записи. Выбирается в каждой.</item>
+        <item quantity="few">%1$d из %2$d учётных записей. Выбирается в каждой.</item>
+        <item quantity="many">%1$d из %2$d учётных записей. Выбирается в каждой.</item>
+        <item quantity="other">%1$d из %2$d учётной записи. Выбирается в каждой.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Вставить изображение</string>
+    <string name="gl_compose_picture_label">Изображение</string>
+    <string name="gl_compose_picture_small">Маленький</string>
+    <string name="gl_compose_picture_medium">Средний</string>
+    <string name="gl_compose_picture_large">Большой</string>
+    <string name="gl_compose_picture_original">Оригинал</string>
+    <string name="gl_compose_picture_more">Параметры изображения</string>
+    <string name="gl_compose_picture_too_small">Больше самого изображения</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Заменить изображение</string>
+    <string name="gl_compose_picture_describe">Описание изображения</string>
+    <string name="gl_compose_picture_describe_save">Сохранить</string>
+    <string name="gl_compose_picture_describe_note">Зачитывается программами чтения с экрана и показывается, если изображение не загрузится.</string>
+    <string name="gl_compose_picture_as_attachment">Отправить вложением</string>
+    <string name="gl_compose_picture_remove">Удалить изображение</string>
+    <string name="gl_compose_picture_removed">Изображение удалено</string>
+    <string name="gl_compose_picture_undo">Отменить</string>
+    <string name="gl_compose_picture_failed">Не удалось добавить изображение.</string>
+    <string name="gl_compose_picture_too_big">Изображение больше 25 МБ.</string>
+    <string name="gl_compose_picture_file_name">picture</string>
+    <string name="gl_thread_send_later_no_pictures">Отложенная отправка пока не поддерживает изображения. Отправьте сейчас или удалите изображения.</string>
+    <string name="gl_thread_send_missing_picture">Изображения из этого письма больше нет на телефоне. Удалите его и добавьте снова.</string>
+    <string name="settings_account_linked_legacy_note">Сейчас уведомления о новых письмах получает только учётная запись, которой вы пользуетесь. Чтобы это изменить, выберите способ получения почты в учётной записи, через которую выполняется вход.</string>
 </resources>

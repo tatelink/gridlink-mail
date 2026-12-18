@@ -91,4 +91,33 @@ class SearchableFoldersTest {
         assertFalse(imapSearchComplete(listOf("i"), walkComplete = true, found = 50, limit = 50))
         assertTrue(imapSearchComplete(listOf("i"), walkComplete = true, found = 49, limit = 50))
     }
+
+    @Test fun gmailAllMailAloneAnswersAWholeAccountSearch() {
+        val gmail = folders(
+            "INBOX" to "inbox",
+            "Receipts" to null,
+            "[Gmail]/All Mail" to "all",
+            "[Gmail]/Trash" to "trash",
+        )
+        assertEquals(listOf("[Gmail]/All Mail"), imapWholeAccountSearchFolders(gmail, isGmail = true))
+    }
+
+    @Test fun anAllFolderOutsideGmailIsNotTrustedToSkipTrash() {
+        // Dovecot's virtual \\All can hold Trash and Junk, so it is not searched alone: every folder is
+        // walked exactly as 2.1.11 did.
+        val dovecot = folders("INBOX" to "inbox", "Work" to null, "Virtual/All" to "all", "Trash" to "trash")
+        assertEquals(listOf("INBOX", "Work", "Virtual/All"), imapWholeAccountSearchFolders(dovecot, isGmail = false))
+    }
+
+    @Test fun onlyGmailHostsCountAsGmail() {
+        assertEquals(true, isGmailHost("imap.gmail.com"))
+        assertEquals(true, isGmailHost(" IMAP.googlemail.com "))
+        assertEquals(false, isGmailHost("imap.fastmail.com"))
+        assertEquals(false, isGmailHost(null))
+    }
+
+    @Test fun withoutAnAllMailFolderEverySearchableFolderIsWalked() {
+        val plain = folders("i" to "inbox", "r" to null, "t" to "trash")
+        assertEquals(listOf("i", "r"), imapWholeAccountSearchFolders(plain))
+    }
 }

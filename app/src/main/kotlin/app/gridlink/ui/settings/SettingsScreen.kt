@@ -139,6 +139,7 @@ import app.gridlink.BuildConfig
 import app.gridlink.R
 import app.gridlink.appLocale
 import app.gridlink.contacts.AndroidContacts
+import app.gridlink.core.data.account.AccountDelivery
 import app.gridlink.core.data.account.AuthType
 import app.gridlink.core.data.account.ConnectionSecurity
 import app.gridlink.core.data.account.MailProtocol
@@ -344,7 +345,11 @@ fun SettingsScreen(
             ReadingScreen(viewModel = viewModel, onBack = { entry.navigateOnce { nav.popBackStack() } })
         }
         composable("notifications") { entry ->
-            NotificationsScreen(viewModel = viewModel, onBack = { entry.navigateOnce { nav.popBackStack() } })
+            NotificationsScreen(
+                viewModel = viewModel,
+                onBack = { entry.navigateOnce { nav.popBackStack() } },
+                onOpenAccounts = { entry.navigateOnce { nav.navigate("accounts") } },
+            )
         }
         composable("vacation") { entry ->
             VacationScreen(onBack = { entry.navigateOnce { nav.popBackStack() } })
@@ -409,6 +414,7 @@ private fun SettingsHub(
     onOpenUrl: (String) -> Unit,
     currentAccountLabel: String,
 ) {
+    val context = LocalContext.current
     DetailScaffold(title = stringResource(R.string.settings_hub_title), onBack = onBack) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()),
@@ -555,9 +561,13 @@ private fun SettingsHub(
                     stringResource(R.string.settings_about_feedback),
                     FEEDBACK_ADDRESS,
                 ) {
+                    // A crash in the last two weeks rides along in the body, in plain sight in the
+                    // composer, so the user decides whether it goes (GitHub #49, [CrashNote]).
+                    val crash = app.gridlink.diag.CrashNote.recent(context)
                     onOpenUrl(
                         "mailto:$FEEDBACK_ADDRESS?subject=" +
-                            Uri.encode("Gridlink feedback (${BuildConfig.VERSION_NAME})"),
+                            Uri.encode("Gridlink feedback (${BuildConfig.VERSION_NAME})") +
+                            (crash?.let { "&body=" + Uri.encode(feedbackCrashBody(it)) } ?: ""),
                     )
                 }
                 // 🔴 There is no support row here any more, and that is not a removal of the
@@ -700,6 +710,10 @@ private const val KOFI_URL = "https://ko-fi.com/tatelink"
  * strangers; it is an alias that can be filtered or retired without touching anyone's mail.
  */
 private const val FEEDBACK_ADDRESS = "support@gridlink.me"
+
+/** The feedback body when a recent crash was saved: room to write first, the note below. */
+internal fun feedbackCrashBody(note: String): String =
+    "\n\n\n--- Gridlink closed unexpectedly. Details of the last time (delete this if you prefer) ---\n$note"
 
 /**
  * Hands a URL to whatever handles it, and says whether anything took it — a device with no browser
@@ -1121,6 +1135,18 @@ private fun notifContentLabel(context: Context, content: NotificationContent): S
     NotificationContent.NONE -> context.getString(R.string.settings_notif_content_none)
 }
 
+private fun accountDeliveryLabel(context: Context, delivery: AccountDelivery): String = when (delivery) {
+    AccountDelivery.INSTANT -> context.getString(R.string.settings_account_delivery_instant)
+    AccountDelivery.PERIODIC -> context.getString(R.string.settings_account_delivery_periodic)
+    AccountDelivery.ON_OPEN -> context.getString(R.string.settings_account_delivery_on_open)
+}
+
+private fun accountDeliveryDesc(context: Context, delivery: AccountDelivery): String = when (delivery) {
+    AccountDelivery.INSTANT -> context.getString(R.string.settings_account_delivery_instant_desc)
+    AccountDelivery.PERIODIC -> context.getString(R.string.settings_account_delivery_periodic_desc)
+    AccountDelivery.ON_OPEN -> context.getString(R.string.settings_account_delivery_on_open_desc)
+}
+
 private fun notifContentDesc(context: Context, content: NotificationContent): String = when (content) {
     NotificationContent.SENDER_AND_SUBJECT -> context.getString(R.string.settings_notif_content_full_desc)
     NotificationContent.SENDER_ONLY -> context.getString(R.string.settings_notif_content_sender_desc)
@@ -1128,9 +1154,8 @@ private fun notifContentDesc(context: Context, content: NotificationContent): St
 }
 
 @Composable
-private fun NotificationsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
+private fun NotificationsScreen(viewModel: SettingsViewModel, onBack: () -> Unit, onOpenAccounts: () -> Unit) {
     val context = LocalContext.current
-    val pushAll by viewModel.pushAllAccounts.collectAsStateWithLifecycle()
     val deliveryMode by viewModel.deliveryMode.collectAsStateWithLifecycle()
     val notifContent by viewModel.notificationContent.collectAsStateWithLifecycle()
     val quietEnabled by viewModel.quietHoursEnabled.collectAsStateWithLifecycle()
@@ -1150,13 +1175,30 @@ private fun NotificationsScreen(viewModel: SettingsViewModel, onBack: () -> Unit
                     optionSubtitle = { deliveryModeDesc(context, it) },
                     onSelect = viewModel::setDeliveryMode,
                 )
-            }
-            SettingsSection(stringResource(R.string.settings_new_mail_section)) {
-                SettingSwitch(
-                    title = stringResource(R.string.settings_push_all_title),
-                    subtitle = stringResource(R.string.settings_push_all_subtitle),
-                    checked = pushAll,
-                    onCheckedChange = viewModel::setPushAllAccounts,
+                // Was the "Push for all accounts" switch. Each account now chooses for itself
+                // (support 12-17-2026, a user with 15 accounts), so this row only says which ones
+                // are on Instant and takes you to the list where that is changed.
+                // Read fresh on every composition (cheap), so coming back from an account's page
+                // never shows the old list (Gemini review #3). Same section as How mail arrives,
+                // which is what Battery saver overrides.
+                val instant = viewModel.instantAccountLabels()
+                val total = viewModel.standaloneAccountCount()
+                SettingsOpenRow(
+                    title = stringResource(R.string.settings_instant_accounts_title),
+                    // Battery saver overrides every account's Instant, so it says so here; three or
+                    // more names become a count, so a 15-account list stays one line (Gemini review #2).
+                    summary = when {
+                        deliveryMode == DeliveryMode.BATTERY_SAVER ->
+                            stringResource(R.string.settings_instant_accounts_saver)
+                        instant.size >= INSTANT_NAMES_SHOWN_MAX + 1 ->
+                            pluralStringResource(R.plurals.settings_instant_accounts_count, total, instant.size, total)
+                        else -> stringResource(
+                            R.string.settings_instant_accounts_summary,
+                            instant.joinToString(", ")
+                                .ifEmpty { stringResource(R.string.settings_instant_accounts_none) },
+                        )
+                    },
+                    onClick = onOpenAccounts,
                 )
             }
             SettingsSection(stringResource(R.string.settings_notif_content_section)) {
@@ -2012,6 +2054,7 @@ private fun AccountDetailScreen(
     var syncWindow by remember(accountId) { mutableStateOf(account.syncWindow) }
     var colorArgb by remember(accountId) { mutableStateOf(account.color) }
     var notificationsEnabled by remember(accountId) { mutableStateOf(account.notificationsEnabled) }
+    var delivery by remember(accountId) { mutableStateOf(viewModel.delivery(accountId)) }
     var imapHost by remember(accountId) { mutableStateOf(account.imapHost) }
     var imapPort by remember(accountId) { mutableStateOf(account.imapPort.toString()) }
     var imapSecurity by remember(accountId) { mutableStateOf(account.imapSecurity) }
@@ -2220,31 +2263,44 @@ private fun AccountDetailScreen(
                 }
             }
             SettingsSection(stringResource(R.string.settings_account_notifications_section)) {
-                // An account that is neither the current one nor covered by "Push for all accounts"
-                // is watched by nothing (issue A8): its toggle would change nothing. Grey it and point
-                // to the setting that would actually start watching it, instead of pretending it works.
-                // Re-read each recomposition (no remember) so returning from the push-all setting settles.
-                val notificationsInert = !account.isLinked && !viewModel.isWatched(accountId)
-                SettingSwitch(
-                    title = stringResource(R.string.settings_account_notifications_title),
-                    subtitle = stringResource(R.string.settings_account_notifications_subtitle),
-                    checked = notificationsEnabled,
-                    onCheckedChange = {
-                        notificationsEnabled = it
-                        viewModel.setNotificationsEnabled(accountId, it)
-                    },
-                    enabled = !notificationsInert,
-                )
-                if (notificationsInert) {
-                    Text(
-                        stringResource(R.string.settings_account_notifications_unwatched_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                // An account set to "Only when I open Gridlink" (or a sub-account whose login is) is
+                // watched by nothing in the background (issue A8): its toggle would change nothing.
+                // Grey it and point to the setting that would actually start watching it, instead of
+                // pretending it works. Re-read each recomposition (no remember) so a change settles.
+                val notificationsInert = !viewModel.isWatched(accountId)
+                // How this account gets mail (support 12-17-2026), FIRST in the section so a reader on
+                // "only when I open" meets the cause before the greyed switch (Gemini review #2). A
+                // linked sub-account rides its login's connection and follows the login's choice
+                // (AccountStore.deliveryFor), so it has no row of its own, only a line saying so.
+                // Before anyone has chosen per account, a sub-account still runs on the 2.1.11 rule
+                // (only the account in use, unless Push for all was on), so "follows its login"
+                // would not be true yet (Gemini review #3): it gets the old-rule note instead.
+                val followsLogin = viewModel.perAccountDelivery()
+                if (account.isLinked) {
+                    if (!notificationsInert && followsLogin) {
+                        Text(
+                            stringResource(R.string.settings_account_linked_follows_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    SettingChoiceRow(
+                        title = stringResource(R.string.settings_account_delivery_title),
+                        dialogTitle = stringResource(R.string.settings_account_delivery_dialog_title, account.label()),
+                        options = listOf(AccountDelivery.INSTANT, AccountDelivery.PERIODIC, AccountDelivery.ON_OPEN),
+                        selected = delivery,
+                        optionLabel = { accountDeliveryLabel(context, it) },
+                        optionSubtitle = { accountDeliveryDesc(context, it) },
+                        onSelect = {
+                            delivery = it
+                            viewModel.setDelivery(accountId, it)
+                        },
                     )
                 }
                 // Read-only delivery status (issue #17) — transparency, never a control.
-                if (notificationsEnabled) {
+                if (notificationsEnabled && !notificationsInert) {
                     val appContext = LocalContext.current
                     // statusFor is a plain snapshot, but re-enabling notifications re-arms push
                     // asynchronously (service start/stop, UnifiedPush bring-up): a one-shot read
@@ -2271,6 +2327,32 @@ private fun AccountDetailScreen(
                     }
                     Text(
                         statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                SettingSwitch(
+                    title = stringResource(R.string.settings_account_notifications_title),
+                    subtitle = stringResource(R.string.settings_account_notifications_subtitle),
+                    checked = notificationsEnabled,
+                    onCheckedChange = {
+                        notificationsEnabled = it
+                        viewModel.setNotificationsEnabled(accountId, it)
+                    },
+                    enabled = !notificationsInert,
+                )
+                if (notificationsInert) {
+                    Text(
+                        stringResource(
+                            if (account.isLinked && !followsLogin) {
+                                R.string.settings_account_linked_legacy_note
+                            } else if (account.isLinked) {
+                                R.string.settings_account_linked_unwatched_note
+                            } else {
+                                R.string.settings_account_notifications_unwatched_note
+                            },
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -3547,3 +3629,6 @@ private fun DefaultIdentityRadioRow(selected: Boolean, onSelect: () -> Unit) {
 // the app rendered as an open radio stack while every other one was a SettingChoiceRow dialog, and
 // that read as two different kinds of control for the same kind of decision. Both are choice rows
 // now; the per-option explanations survive as SettingChoiceRow's optionSubtitle.
+
+/** Up to this many account names are listed on the Notifications screen; more become a count. */
+private const val INSTANT_NAMES_SHOWN_MAX = 2

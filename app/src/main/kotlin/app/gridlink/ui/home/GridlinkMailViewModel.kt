@@ -33,6 +33,7 @@ import app.gridlink.core.data.mail.Mdn
 import app.gridlink.core.data.mail.ScopedInboxRow
 import app.gridlink.core.jmap.ContentTooLargeException
 import app.gridlink.core.jmap.DownloadLimits
+import app.gridlink.core.jmap.OutgoingLimits
 import app.gridlink.core.jmap.model.Email
 import app.gridlink.core.jmap.model.EmailAddress
 import app.gridlink.core.jmap.model.EmailBodyPart
@@ -64,6 +65,7 @@ import app.gridlink.ui.gridlink.GridlinkMenuItem
 import app.gridlink.ui.gridlink.GridlinkMessage
 import app.gridlink.ui.gridlink.GridlinkOpenFolder
 import app.gridlink.ui.gridlink.GridlinkOpenMessage
+import app.gridlink.ui.gridlink.GridlinkPictureFiles
 import app.gridlink.ui.gridlink.GridlinkReceipt
 import app.gridlink.ui.gridlink.GridlinkReceiptState
 import app.gridlink.ui.gridlink.GridlinkReplyOriginal
@@ -80,6 +82,7 @@ import app.gridlink.ui.gridlink.GridlinkUnsubscribe
 import app.gridlink.ui.gridlink.gridlinkTypedRecipient
 import app.gridlink.ui.gridlink.gridlinkUnsubscribeOf
 import app.gridlink.ui.gridlink.parseFormattedHtml
+import app.gridlink.ui.gridlink.withoutPictures
 import app.gridlink.util.MailDates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -2202,6 +2205,37 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * there is no error surface on the folder list to say "couldn't load that draft", and inventing
      * one here would be a second sync chip.
      */
+    /**
+     * A reopened draft's pictures, their files brought back from the draft's own inline parts
+     * (matched by Content-ID) so they show and can be resized again. A picture whose part is
+     * missing or cannot be downloaded is dropped with its line rather than left as a blank gap.
+     */
+    private suspend fun adoptDraftPictures(
+        credentials: AccountCredentials,
+        emailId: String,
+        email: Email,
+        body: app.gridlink.ui.gridlink.GridlinkBody,
+    ): app.gridlink.ui.gridlink.GridlinkBody {
+        if (body.pictures.isEmpty()) return body
+        val parts = email.attachments
+            .mapNotNull { part -> part.cid?.trim()?.trim('<', '>')?.takeIf { it.isNotEmpty() }?.let { it to part } }
+            .toMap()
+        val kept = body.pictures.map { picture ->
+            val part = parts[picture.cid] ?: return@map null
+            try {
+                val bytes = repo.downloadAttachment(credentials, part, emailId, OutgoingLimits.ATTACHMENT_MAX_BYTES)
+                val adopted = GridlinkPictureFiles.adopt(getApplication(), picture.cid, bytes)
+                picture.copy(sourceWidth = adopted.width, sourceHeight = adopted.height)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Exception) {
+                Log.w(TAG, "draft picture could not be brought back", t)
+                null
+            }
+        }
+        return withoutPictures(body, kept)
+    }
+
     fun editDraft(rowKey: String?) {
         if (rowKey == null) {
             draftEdit.value = null
@@ -2230,6 +2264,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             val formatted = email.htmlContent()
                 ?.takeIf { it.isNotBlank() }
                 ?.let { parseFormattedHtml(it) }
+                ?.let { adoptDraftPictures(credentials, emailId, email, it) }
             draftEdit.value = GridlinkComposeDraft(
                 title = text(R.string.draft_label),
                 recipients = email.to.filter { it.email.isNotBlank() }.map { address ->
@@ -2266,6 +2301,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 // retires the server copy. Without it, every resume would fork the draft.
                 draftEmailId = emailId,
                 bodySpans = formatted?.spans.orEmpty(),
+                pictures = formatted?.pictures.orEmpty(),
                 // Resumed as the address it was written from, on the account it lives on, so a
                 // draft opened from another account's Drafts does not quietly change sender.
                 from = GridlinkFrom(credentials.id, email.from.firstOrNull()?.email?.takeIf { it.isNotBlank() }),

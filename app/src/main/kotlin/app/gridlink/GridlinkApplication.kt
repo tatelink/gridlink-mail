@@ -139,6 +139,8 @@ open class GridlinkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // First, so a crash while the container is being built is caught too (GitHub #49).
+        app.gridlink.diag.CrashNote.install(this)
         container = AppContainer(this)
     }
 }

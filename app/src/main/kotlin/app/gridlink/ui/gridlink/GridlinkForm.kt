@@ -663,6 +663,12 @@ fun GridlinkFormTextRow(
      * not move.
      */
     contained: Boolean = false,
+    /**
+     * Drawn over the text, in the text's own coordinates (inside the row's padding), with the
+     * latest layout. The composer's pictures use it: each sits on its own tall line, and this is
+     * where the line's position is known.
+     */
+    overlay: (@Composable (TextLayoutResult?) -> Unit)? = null,
 ) {
     val colors = GridlinkTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -753,6 +759,7 @@ fun GridlinkFormTextRow(
                         )
                     }
                     field()
+                    overlay?.invoke(layout)
                 }
             },
         )

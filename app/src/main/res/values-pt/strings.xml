@@ -76,7 +76,7 @@
     <string name="settings_push_status_connecting">Push: a ligar…</string>
     <string name="settings_push_status_periodic">Verificação a cada 30 minutos</string>
     <string name="settings_push_status_not_watched">Verificado ao abrir a aplicação</string>
-    <string name="settings_account_notifications_unwatched_note">Esta conta não está a ser monitorizada. Ative «Push para todas as contas» para receber as suas notificações.</string>
+    <string name="settings_account_notifications_unwatched_note">Esta conta só verifica o correio enquanto o Gridlink está aberto, por isso não envia alertas de correio novo.</string>
     <string name="up_picker_title">Entregar as notificações através de</string>
     <string name="inbox_delete_folder_recursive_title">Eliminar também as subpastas?</string>
     <string name="inbox_delete_folder_recursive_body">"%1$s" contém subpastas. Serão todas eliminadas, juntamente com as suas mensagens.</string>
@@ -1651,4 +1651,47 @@
         <item quantity="many">%1$d mensagens movidas para a lixeira</item>
         <item quantity="other">%1$d mensagens movidas para a lixeira</item>
     </plurals>
+    <string name="settings_account_delivery_title">Como esta conta recebe correio</string>
+    <string name="settings_account_delivery_dialog_title">Como %1$s recebe correio</string>
+    <string name="settings_account_delivery_instant">Instantâneo</string>
+    <string name="settings_account_delivery_instant_desc">O correio chega assim que entra, por push ou por uma ligação aberta.</string>
+    <string name="settings_account_delivery_periodic">A cada 30 minutos</string>
+    <string name="settings_account_delivery_periodic_desc">Verifica o correio a cada 30 minutos. Sem ligação em segundo plano.</string>
+    <string name="settings_account_delivery_on_open">Só quando abro o Gridlink</string>
+    <string name="settings_account_delivery_on_open_desc">Verifica enquanto a app está aberta. Sem alertas de correio novo para esta conta.</string>
+    <string name="settings_instant_accounts_title">Contas em instantâneo</string>
+    <string name="settings_instant_accounts_summary">%1$s. Escolha em cada conta.</string>
+    <string name="settings_instant_accounts_none">Nenhuma</string>
+    <string name="settings_account_linked_unwatched_note">Esta conta segue a conta com que inicia sessão, que só verifica o correio enquanto o Gridlink está aberto. Altere isso na página dessa conta.</string>
+    <string name="settings_account_linked_follows_note">Recebe correio da mesma forma que a conta com que inicia sessão.</string>
+    <string name="settings_instant_accounts_saver">A poupança de bateria está ativa, por isso as contas em instantâneo verificam a cada 30 minutos.</string>
+    <plurals name="settings_instant_accounts_count">
+        <item quantity="one">%1$d de %2$d conta. Escolha em cada conta.</item>
+        <item quantity="many">%1$d de %2$d contas. Escolha em cada conta.</item>
+        <item quantity="other">%1$d de %2$d contas. Escolha em cada conta.</item>
+    </plurals>
+    <string name="gl_compose_picture_insert">Inserir imagem</string>
+    <string name="gl_compose_picture_label">Imagem</string>
+    <string name="gl_compose_picture_small">Pequena</string>
+    <string name="gl_compose_picture_medium">Média</string>
+    <string name="gl_compose_picture_large">Grande</string>
+    <string name="gl_compose_picture_original">Original</string>
+    <string name="gl_compose_picture_more">Opções da imagem</string>
+    <string name="gl_compose_picture_too_small">Maior do que a própria imagem</string>
+    <string name="gl_compose_picture_size_detail">%1$d × %2$d · %3$s</string>
+    <string name="gl_compose_picture_size_pixels">%1$d × %2$d</string>
+    <string name="gl_compose_picture_replace">Substituir imagem</string>
+    <string name="gl_compose_picture_describe">Descrição da imagem</string>
+    <string name="gl_compose_picture_describe_save">Guardar</string>
+    <string name="gl_compose_picture_describe_note">Lida pelos leitores de ecrã e mostrada se a imagem não carregar.</string>
+    <string name="gl_compose_picture_as_attachment">Enviar antes como anexo</string>
+    <string name="gl_compose_picture_remove">Remover imagem</string>
+    <string name="gl_compose_picture_removed">Imagem removida</string>
+    <string name="gl_compose_picture_undo">Anular</string>
+    <string name="gl_compose_picture_failed">Não foi possível adicionar essa imagem.</string>
+    <string name="gl_compose_picture_too_big">Essa imagem tem mais de 25 MB.</string>
+    <string name="gl_compose_picture_file_name">imagem</string>
+    <string name="gl_thread_send_later_no_pictures">Enviar mais tarde ainda não suporta imagens. Envie agora ou remova as imagens.</string>
+    <string name="gl_thread_send_missing_picture">Uma imagem desta mensagem já não está neste telemóvel. Remova-a e adicione-a de novo.</string>
+    <string name="settings_account_linked_legacy_note">Neste momento só a conta que está a usar recebe alertas de correio novo. Para mudar isso, escolha como chega o correio na conta através da qual inicia sessão.</string>
 </resources>
