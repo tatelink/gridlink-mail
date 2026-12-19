@@ -50,4 +50,14 @@ class EmailHtmlDocumentTest {
         val rich = buildEmailHtmlDocument("<p>Hi</p>", theme = light, plainFontDataUri = face)
         assertFalse(rich.contains("GridlinkText"))
     }
+
+    // GitHub #52: a quoted newsletter does not take the reply's side margin away.
+    @Test
+    fun quotedLayoutIsNotADesignedLayout() {
+        val reply = "<p>Thanks!</p><blockquote><table width=\"600\"><tr><td>x</td></tr></table></blockquote>"
+        assertFalse(isDesignedLayout(reply))
+        val light = EmailTheme("#ffffff", "#111111", "#0b5fff", false)
+        assertTrue(buildEmailHtmlDocument(reply, theme = light).contains("margin: 16px !important"))
+        assertTrue(isDesignedLayout("<blockquote>q</blockquote><table width=\"600\"></table>"))
+    }
 }

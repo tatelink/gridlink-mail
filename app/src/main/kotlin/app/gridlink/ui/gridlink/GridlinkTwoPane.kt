@@ -46,6 +46,20 @@ import app.gridlink.ui.theme.GridlinkType
 val GRIDLINK_PANE_BREAKPOINT: Dp = 600.dp
 
 /**
+ * The inset each panel keeps at the SEAM between two panes, in place of the full
+ * [GridlinkSpacing.chrome] it keeps at the window's outer edges. Two chrome insets made a 40dp
+ * channel that, on a tablet, read as two islands with space wasted between them (GitHub #52). Two
+ * of these make 16dp: still clearly two panels with the backdrop between, no longer a moat.
+ */
+val GRIDLINK_PANE_SEAM: Dp = 8.dp
+
+/**
+ * The glass corner in two panes. [GridlinkRadii.card]'s 28dp is sized for one phone-width card; on
+ * two tall tablet panels it read as bubbly (GitHub #52), so the pair uses a tighter corner.
+ */
+val GRIDLINK_PANE_CARD_RADIUS: Dp = 20.dp
+
+/**
  * How tall the chrome the list column stacks ABOVE its glass panel turned out to be, published to
  * whatever is in the reading pane.
  *

@@ -246,6 +246,10 @@ fun GridlinkScaffold(
             // child; it now rides the chrome row (see [GridlinkChromeRow]'s header seat), so the
             // column starts straight at [belowHeader] or at the glass.
             val mailColumn: @Composable (Modifier) -> Unit = { columnModifier ->
+                // Two panes: the list's inner edge sits on the seam, not on the full chrome margin,
+                // and the glass takes the pair's tighter corner. See [GRIDLINK_PANE_SEAM].
+                val seamEnd = if (sidePane != null) GRIDLINK_PANE_SEAM else GridlinkSpacing.chrome
+                val panelRadius = if (sidePane != null) GRIDLINK_PANE_CARD_RADIUS else GridlinkRadii.card
                 Column(modifier = columnModifier) {
                     if (belowHeader != null) {
                         Box(
@@ -260,7 +264,7 @@ fun GridlinkScaffold(
                                 }
                                 .padding(
                                     start = GridlinkSpacing.chrome,
-                                    end = GridlinkSpacing.chrome,
+                                    end = seamEnd,
                                     bottom = GridlinkSpacing.s16,
                                 ),
                         ) {
@@ -274,15 +278,15 @@ fun GridlinkScaffold(
                     // pill use, so all three share one pad line down both edges. The inset is also
                     // what lets the aurora show down the sides, which is the only reason to have
                     // painted it.
-                    val panelShape = RoundedCornerShape(GridlinkRadii.card)
+                    val panelShape = RoundedCornerShape(panelRadius)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = GridlinkSpacing.chrome)
+                            .padding(start = GridlinkSpacing.chrome, end = seamEnd)
                             .clip(panelShape)
                             .background(colors.listSurface, panelShape)
-                            .gridlinkPanelEdge(colors.surfaceBorder, GridlinkRadii.card),
+                            .gridlinkPanelEdge(colors.surfaceBorder, panelRadius),
                         content = panel,
                     )
 
@@ -306,7 +310,7 @@ fun GridlinkScaffold(
                             .padding(
                                 start = GridlinkSpacing.chrome,
                                 top = GridlinkSpacing.s16,
-                                end = GridlinkSpacing.chrome,
+                                end = seamEnd,
                                 bottom = GridlinkSpacing.chrome,
                             ),
                         horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s16),
