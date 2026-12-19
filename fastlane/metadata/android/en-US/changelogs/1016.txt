@@ -1,0 +1,4 @@
+Gridlink Mail 2.1.13.
+
+- Tablets and unfolded phones: the two panels sit closer together and have softer, smaller corners.
+- Fixed: a reply that quotes a newsletter no longer shows its text flush against the edge.

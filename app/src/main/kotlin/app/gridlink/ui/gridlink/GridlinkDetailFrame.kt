@@ -192,7 +192,12 @@ fun GridlinkDetailFrame(
     // a message with no margin, no corner and no edge stops looking like a sheet of paper in an app
     // and starts looking like a web page that failed to load its stylesheet. Maximized buys its
     // height by dropping the TITLE ROW, not by dropping the app.
-    val panelShape = RoundedCornerShape(GridlinkRadii.card)
+    // Beside the list (two panes) the pane's inner edge sits on the seam and the glass takes the
+    // pair's tighter corner; see [GRIDLINK_PANE_SEAM]. Standing and maximized keep the full margin.
+    val besideList = embedded && !maximized
+    val seamStart = if (besideList) GRIDLINK_PANE_SEAM else GridlinkSpacing.chrome
+    val panelRadius = if (besideList) GRIDLINK_PANE_CARD_RADIUS else GridlinkRadii.card
+    val panelShape = RoundedCornerShape(panelRadius)
 
     val body: @Composable () -> Unit = {
         Column(
@@ -253,7 +258,7 @@ fun GridlinkDetailFrame(
                         // backdrop that did not share an edge with its own panel would read as
                         // belonging to the window.
                         .padding(
-                            start = GridlinkSpacing.chrome,
+                            start = seamStart,
                             end = GridlinkSpacing.chrome,
                             top = GridlinkSpacing.s8,
                             bottom = GridlinkSpacing.s4,
@@ -315,10 +320,10 @@ fun GridlinkDetailFrame(
                                 Modifier.fillMaxHeight()
                             },
                         )
-                        .padding(horizontal = GridlinkSpacing.chrome)
+                        .padding(start = seamStart, end = GridlinkSpacing.chrome)
                         .clip(panelShape)
                         .background(colors.listSurface, panelShape)
-                        .gridlinkPanelEdge(colors.surfaceBorder, GridlinkRadii.card),
+                        .gridlinkPanelEdge(colors.surfaceBorder, panelRadius),
                 ) {
                     // 🔴 One layout in both cases now. The pane used to draw its title inside the
                     // glass over a hairline, which meant the panel had two shapes and the reading
@@ -350,7 +355,7 @@ fun GridlinkDetailFrame(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = GridlinkSpacing.chrome,
+                            start = seamStart,
                             top = GridlinkSpacing.s16,
                             // The full width in the pane too. This row used to stop one compose
                             // button short of the window, because the scaffold parked its "+" in

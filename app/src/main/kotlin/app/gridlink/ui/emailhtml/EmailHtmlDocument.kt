@@ -368,7 +368,23 @@ private val FIXED_WIDTH = Regex("""\bwidth\s*[=:]\s*["']?\s*(\d{3,4})(?:px)?\b""
  * 600px table). Such mail carries its own gutters, so the reader drops its side margin for it.
  */
 internal fun isDesignedLayout(html: String): Boolean =
-    FIXED_WIDTH.findAll(html).any { (it.groupValues[1].toIntOrNull() ?: 0) >= DESIGNED_LAYOUT_MIN_PX }
+    FIXED_WIDTH.findAll(html).any {
+        (it.groupValues[1].toIntOrNull() ?: 0) >= DESIGNED_LAYOUT_MIN_PX && !isQuoted(html, it.range.first)
+    }
+
+/**
+ * 🔴 A designed layout inside a QUOTE does not make the message a newsletter (GitHub #52). A reply
+ * that quotes one is the reply's own prose on top, and running that edge to edge put its first
+ * letters flush against the panel, where on a tablet it read as cut off. Only a layout that is the
+ * message itself brings its own padding.
+ */
+private fun isQuoted(html: String, at: Int): Boolean {
+    val before = html.substring(0, at)
+    return BLOCKQUOTE_OPEN.findAll(before).count() > BLOCKQUOTE_CLOSE.findAll(before).count()
+}
+
+private val BLOCKQUOTE_OPEN = Regex("""<blockquote\b""", RegexOption.IGNORE_CASE)
+private val BLOCKQUOTE_CLOSE = Regex("""</blockquote\s*>""", RegexOption.IGNORE_CASE)
 
 /**
  * Resolved theme colours (CSS hex) handed to the email WebView so it matches the app.
