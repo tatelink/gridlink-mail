@@ -4,7 +4,9 @@ import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -18,15 +20,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Domain
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Share
@@ -41,12 +44,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +61,7 @@ import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.ui.rememberLeaveOnce
 import app.gridlink.ui.theme.GridlinkDimens
-import app.gridlink.ui.theme.GridlinkMode
+import app.gridlink.ui.theme.GridlinkRadii
 import app.gridlink.ui.theme.GridlinkSpacing
 import app.gridlink.ui.theme.GridlinkTheme
 import app.gridlink.ui.theme.GridlinkType
@@ -138,6 +143,8 @@ fun GridlinkEventScreen(
     onAttachFile: ((GridlinkEvent) -> Unit)? = null,
     /** Ask the server to take a file back off this event, or null as above. */
     onRemoveAttachment: ((GridlinkEvent, GridlinkAttachment) -> Unit)? = null,
+    /** RSVP to an invited calendar event directly from the event card ("ACCEPTED", "TENTATIVE", "DECLINED"). */
+    onRespondToEventInvite: ((GridlinkEvent, String) -> Unit)? = null,
 ) {
     val colors = GridlinkTheme.colors
     val mode = GridlinkTheme.look
@@ -331,15 +338,24 @@ fun GridlinkEventScreen(
             // block above, and a rule ending it would be a line under nothing: the exact shape of a
             // screen that failed to load its second half. A short card is the honest answer for an
             // appointment that is a time and a title, and it should look deliberate.
+            val isInvitedGuest = !event.isSelfOrganizer && !event.organizerEmail.isNullOrBlank()
             val hasFacts = event.location != null || event.notes != null ||
                 event.category != null || event.reminders.isNotEmpty() ||
-                event.attachments.isNotEmpty() || canAttach
+                event.attachments.isNotEmpty() || canAttach ||
+                isInvitedGuest || event.guests.isNotEmpty()
             if (hasFacts || sameDay.isNotEmpty() || !internal) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(GridlinkDimens.hairline)
                         .background(colors.divider),
+                )
+            }
+
+            if (isInvitedGuest) {
+                GridlinkEventInvitationCard(
+                    event = event,
+                    onRespond = onRespondToEventInvite,
                 )
             }
 
@@ -360,6 +376,10 @@ fun GridlinkEventScreen(
                     // is there to answer it.
                     onClick = { leaveOnce { openMap(context, where) } },
                 )
+            }
+
+            if (event.guests.isNotEmpty()) {
+                GridlinkEventGuestsSection(guests = event.guests)
             }
 
             // ⚠️ All three omitted when absent, per the Where rule above: a labelled "No notes" is a
@@ -885,3 +905,310 @@ private fun GridlinkEventMessageRow(
         )
     }
 }
+
+private val GUEST_GOING_TEXT = Color(0xFF22C55E)
+private val GUEST_GOING_BG = Color(0x2922C55E)
+private val GUEST_GOING_BORDER = Color(0x4D22C55E)
+
+private val GUEST_MAYBE_TEXT = Color(0xFFF59E0B)
+private val GUEST_MAYBE_BG = Color(0x29F59E0B)
+private val GUEST_MAYBE_BORDER = Color(0x4DF59E0B)
+
+private val GUEST_DECLINED_TEXT = Color(0xFFEF4444)
+private val GUEST_DECLINED_BG = Color(0x29EF4444)
+private val GUEST_DECLINED_BORDER = Color(0x4DEF4444)
+
+@Composable
+private fun GridlinkEventInvitationCard(
+    event: GridlinkEvent,
+    onRespond: ((GridlinkEvent, String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(GridlinkRadii.field)
+    var localStatus by remember(event.id, event.selfGuestStatus) {
+        mutableStateOf(event.selfGuestStatus)
+    }
+    val organizerEmail = event.organizerEmail.orEmpty()
+    val organizerDisplay = if (
+        !event.organizerName.isNullOrBlank() &&
+        !event.organizerName.equals(organizerEmail, ignoreCase = true)
+    ) {
+        "${event.organizerName} <$organizerEmail>"
+    } else {
+        organizerEmail
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = GridlinkSpacing.rowHorizontal,
+                end = GridlinkSpacing.rowHorizontal,
+                top = GridlinkSpacing.s16,
+            )
+            .background(colors.surfaceRaised, shape)
+            .border(GridlinkDimens.hairline, colors.surfaceBorder, shape)
+            .padding(GridlinkSpacing.s16)
+            .testTag("gridlink-event-invitation-card"),
+        verticalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.gl_cal_invite_heading).uppercase(),
+                style = GridlinkType.sectionLabel,
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            val statusBadge = when (localStatus) {
+                GridlinkGuestStatus.GOING ->
+                    stringResource(R.string.gl_cal_invite_sent_accepted) to GUEST_GOING_TEXT
+                GridlinkGuestStatus.MAYBE ->
+                    stringResource(R.string.gl_cal_invite_sent_maybe) to GUEST_MAYBE_TEXT
+                GridlinkGuestStatus.DECLINED ->
+                    stringResource(R.string.gl_cal_invite_sent_declined) to GUEST_DECLINED_TEXT
+                GridlinkGuestStatus.WAITING, null -> null
+            }
+            statusBadge?.let { (label, tint) ->
+                Text(
+                    text = label,
+                    style = GridlinkType.badge,
+                    color = tint,
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.gl_cal_invite_organiser, organizerDisplay),
+            style = GridlinkType.body,
+            color = colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onRespond != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = GridlinkSpacing.s4),
+                horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+            ) {
+                GridlinkEventRsvpPill(
+                    label = stringResource(R.string.gl_cal_guest_going),
+                    selected = localStatus == GridlinkGuestStatus.GOING,
+                    onClick = {
+                        localStatus = GridlinkGuestStatus.GOING
+                        onRespond(event, "ACCEPTED")
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                GridlinkEventRsvpPill(
+                    label = stringResource(R.string.gl_cal_invite_maybe),
+                    selected = localStatus == GridlinkGuestStatus.MAYBE,
+                    onClick = {
+                        localStatus = GridlinkGuestStatus.MAYBE
+                        onRespond(event, "TENTATIVE")
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                GridlinkEventRsvpPill(
+                    label = stringResource(R.string.gl_cal_invite_decline),
+                    selected = localStatus == GridlinkGuestStatus.DECLINED,
+                    onClick = {
+                        localStatus = GridlinkGuestStatus.DECLINED
+                        onRespond(event, "DECLINED")
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GridlinkEventRsvpPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(GridlinkRadii.pill)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) colors.accent else Color.Transparent, shape)
+            .border(
+                GridlinkDimens.hairline,
+                if (selected) Color.Transparent else colors.surfaceBorder,
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = GridlinkSpacing.s12, horizontal = GridlinkSpacing.s8),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = colors.onAccent,
+                modifier = Modifier
+                    .padding(end = GridlinkSpacing.s4)
+                    .size(16.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = GridlinkType.chip,
+            color = if (selected) colors.onAccent else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun GridlinkEventGuestsSection(
+    guests: List<GridlinkGuest>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val goingCount = guests.count { it.status == GridlinkGuestStatus.GOING }
+    val maybeCount = guests.count { it.status == GridlinkGuestStatus.MAYBE }
+    val declinedCount = guests.count { it.status == GridlinkGuestStatus.DECLINED }
+    val waitingCount = guests.count { it.status == GridlinkGuestStatus.WAITING }
+    val summaryParts = buildList {
+        if (goingCount > 0) add(stringResource(R.string.gl_cal_guests_summary_going, goingCount))
+        if (maybeCount > 0) add(stringResource(R.string.gl_cal_guests_summary_maybe, maybeCount))
+        if (declinedCount > 0) add(stringResource(R.string.gl_cal_guests_summary_declined, declinedCount))
+        if (waitingCount > 0) add(stringResource(R.string.gl_cal_guests_summary_waiting, waitingCount))
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gridlink-event-guests-section"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = GridlinkSpacing.rowHorizontal,
+                    end = GridlinkSpacing.rowHorizontal,
+                    top = GridlinkSpacing.s20,
+                    bottom = GridlinkSpacing.s8,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.gl_cal_guests_heading, guests.size).uppercase(),
+                style = GridlinkType.sectionLabel,
+                color = colors.textSecondary,
+            )
+            Spacer(Modifier.width(GridlinkSpacing.s12))
+            Text(
+                text = summaryParts.joinToString(" · "),
+                style = GridlinkType.metadata,
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
+        guests.forEach { guest ->
+            GridlinkEventGuestRow(guest = guest)
+        }
+    }
+}
+
+@Composable
+private fun GridlinkEventGuestRow(
+    guest: GridlinkGuest,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val hasDistinctName = !guest.name.isNullOrBlank() && !guest.name.equals(guest.email, ignoreCase = true)
+    val primaryText = if (hasDistinctName) guest.name.orEmpty() else guest.email
+    val pillShape = RoundedCornerShape(GridlinkRadii.pill)
+    val pillStyle = when (guest.status) {
+        GridlinkGuestStatus.GOING -> GuestPillStyle(
+            label = stringResource(R.string.gl_cal_guest_going),
+            text = GUEST_GOING_TEXT,
+            bg = GUEST_GOING_BG,
+            border = GUEST_GOING_BORDER,
+        )
+        GridlinkGuestStatus.MAYBE -> GuestPillStyle(
+            label = stringResource(R.string.gl_cal_guest_maybe),
+            text = GUEST_MAYBE_TEXT,
+            bg = GUEST_MAYBE_BG,
+            border = GUEST_MAYBE_BORDER,
+        )
+        GridlinkGuestStatus.DECLINED -> GuestPillStyle(
+            label = stringResource(R.string.gl_cal_guest_declined),
+            text = GUEST_DECLINED_TEXT,
+            bg = GUEST_DECLINED_BG,
+            border = GUEST_DECLINED_BORDER,
+        )
+        GridlinkGuestStatus.WAITING -> GuestPillStyle(
+            label = stringResource(R.string.gl_cal_guest_waiting),
+            text = colors.textSecondary,
+            bg = colors.surfaceRaised,
+            border = colors.surfaceBorder,
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = GridlinkSpacing.rowHorizontal,
+                vertical = GridlinkSpacing.s8,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = primaryText,
+                style = GridlinkType.senderName,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (hasDistinctName) {
+                Text(
+                    text = guest.email,
+                    style = GridlinkType.metadata,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(GridlinkSpacing.s12))
+        Box(
+            modifier = Modifier
+                .clip(pillShape)
+                .background(pillStyle.bg, pillShape)
+                .border(GridlinkDimens.hairline, pillStyle.border, pillShape)
+                .padding(horizontal = GridlinkSpacing.s12, vertical = GridlinkSpacing.s4),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = pillStyle.label,
+                style = GridlinkType.badge,
+                color = pillStyle.text,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private data class GuestPillStyle(
+    val label: String,
+    val text: Color,
+    val bg: Color,
+    val border: Color,
+)

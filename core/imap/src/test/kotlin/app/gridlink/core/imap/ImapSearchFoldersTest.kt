@@ -415,4 +415,63 @@ class ImapSearchFoldersTest {
             println("[search cost] ${folders.size} folders -> ${issued.size} commands in ${elapsedMs}ms (loopback)")
         }
     }
+
+    /** Progressive callback fires immediately per folder with matches, skipping empty and broken folders. */
+    @Test
+    fun `onFolderHits streams each matching folder before later folders are searched`() {
+        var selected = ""
+        val orderLog = mutableListOf<String>()
+        FakeImapServer { tag, line ->
+            when {
+                line.startsWith("""SELECT "Broken"""") -> {
+                    orderLog += "select:Broken"
+                    "$tag NO [NOPERM] denied\r\n"
+                }
+                line.startsWith("SELECT") -> {
+                    selected = line.removePrefix("SELECT ").trim('"')
+                    orderLog += "select:$selected"
+                    selectResponse(tag)
+                }
+                line.startsWith("UID SEARCH") -> {
+                    val uids = when (selected) {
+                        "INBOX" -> listOf(PROGRESS_INBOX_UID)
+                        "Archive" -> listOf(PROGRESS_ARCHIVE_UID)
+                        else -> emptyList()
+                    }
+                    searchResponse(tag, uids)
+                }
+                line.startsWith("UID FETCH") -> fetchResponse(tag, uidsOf(line)) { false }
+                else -> ok(tag)
+            }
+        }.use { server ->
+            server.session().use { session ->
+                session.searchFolders(
+                    mailboxes = listOf("INBOX", "Empty", "Broken", "Archive"),
+                    command = fullQuery,
+                    requireAttachment = false,
+                    limit = PROGRESS_LIMIT,
+                    onFolderHits = { folder ->
+                        orderLog += "emit:${folder.mailbox}:${folder.messages.map { it.uid }}"
+                    },
+                )
+            }
+            assertEquals(
+                listOf(
+                    "select:INBOX",
+                    "emit:INBOX:[3]",
+                    "select:Empty",
+                    "select:Broken",
+                    "select:Archive",
+                    "emit:Archive:[9]",
+                ),
+                orderLog,
+            )
+        }
+    }
+
+    private companion object {
+        const val PROGRESS_INBOX_UID = 3L
+        const val PROGRESS_ARCHIVE_UID = 9L
+        const val PROGRESS_LIMIT = 50
+    }
 }

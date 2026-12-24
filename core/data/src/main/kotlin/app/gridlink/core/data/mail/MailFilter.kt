@@ -1,7 +1,11 @@
 package app.gridlink.core.data.mail
 
+import app.gridlink.core.jmap.model.Email
+import app.gridlink.core.jmap.model.EmailAddress
+
 /**
- * The quick filters a mail list can be narrowed by: unread, starred, has an attachment.
+ * The quick filters a mail list can be narrowed by: unread, starred, has an attachment, tag,
+ * sender (`from`) and recipient (`to`).
  *
  * ## Why one value and not three booleans
  * Every one of these has to travel the whole way from a chip in the list's header to the WHERE
@@ -35,17 +39,55 @@ data class MailFilter(
      * never the display label: the label carries capitals and spaces that no server would store.
      */
     val tag: String? = null,
+    /** Case-insensitive substring match against sender display name or email address. */
+    val from: String = "",
+    /** Case-insensitive substring match against To/Cc recipient display name or email address. */
+    val to: String = "",
 ) {
+    /** True when a non-blank sender filter is active. */
+    val hasFrom: Boolean get() = from.isNotBlank()
+
+    /** True when a non-blank recipient filter is active. */
+    val hasTo: Boolean get() = to.isNotBlank()
+
     /** True when nothing is being filtered — the query degenerates to the plain window. */
-    val isEmpty: Boolean get() = !unread && !starred && !hasAttachment && tag == null
+    val isEmpty: Boolean
+        get() = !unread && !starred && !hasAttachment && tag == null && !hasFrom && !hasTo
 
     /** True when at least one filter is on, i.e. the list on screen is a subset. */
     val isActive: Boolean get() = !isEmpty
 
     /** How many filters are on. Drives "3 filters" style summaries; never used as a boolean. */
-    val count: Int get() = listOf(unread, starred, hasAttachment, tag != null).count { it }
+    val count: Int
+        get() = listOf(unread, starred, hasAttachment, tag != null, hasFrom, hasTo).count { it }
 
     companion object {
         val none = MailFilter()
     }
 }
+
+/**
+ * Whether [this] domain [Email] satisfies every active criterion in [filter] (AND semantics).
+ *
+ * Used both to post-verify recipient JSON matches (so `"name"`/`"email"` property keys in
+ * `recipientsJson` never false-match) and to filter local FTS/cache search hits by the active
+ * filter bar state.
+ */
+fun Email.matchesFilter(filter: MailFilter): Boolean {
+    if (filter.isEmpty) return true
+    return matchesFilterFlags(filter) &&
+        from.matchesAddressNeedle(filter.from.trim()) &&
+        (to + cc).matchesAddressNeedle(filter.to.trim())
+}
+
+private fun Email.matchesFilterFlags(filter: MailFilter): Boolean =
+    (!filter.unread || !isSeen) &&
+        (!filter.starred || isFlagged) &&
+        (!filter.hasAttachment || hasAttachment) &&
+        (filter.tag == null || keywords[filter.tag] == true)
+
+private fun List<EmailAddress>.matchesAddressNeedle(needle: String): Boolean =
+    needle.isEmpty() || any { addr ->
+        addr.name?.contains(needle, ignoreCase = true) == true ||
+            addr.email.contains(needle, ignoreCase = true)
+    }

@@ -142,4 +142,25 @@ class RecurrenceTest {
         val rule = Recurrence.parse("FREQ=DAILY;INTERVAL=0")!!
         assertEquals(1, rule.interval)
     }
+
+    @Test
+    fun `a COUNT-bounded series starting in 1970 still reaches 2026-2027 without hitting MAX_PERIODS`() {
+        val yearly = Recurrence.expand(
+            rule = Recurrence.parse("FREQ=YEARLY;COUNT=100"),
+            start = LocalDate.parse("1970-04-12"),
+            window = window("2026-01-01", "2027-12-31"),
+        )
+        assertEquals(listOf("2026-04-12", "2027-04-12").map(LocalDate::parse), yearly)
+
+        val daily = Recurrence.expand(
+            rule = Recurrence.parse("FREQ=DAILY;COUNT=$LONG_DAILY_COUNT"),
+            start = LocalDate.parse("1970-01-01"),
+            window = window("2026-06-01", "2026-06-02"),
+        )
+        assertEquals(listOf("2026-06-01", "2026-06-02").map(LocalDate::parse), daily)
+    }
+
+    private companion object {
+        const val LONG_DAILY_COUNT = 25_000
+    }
 }

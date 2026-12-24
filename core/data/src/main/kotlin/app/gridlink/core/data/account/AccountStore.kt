@@ -1199,9 +1199,12 @@ class AccountStore(context: Context) {
         prefs.edit().putBoolean(KEY_PER_ACCOUNT_DELIVERY, true).apply()
     }
 
+    /** Whether [accountId] is set to Manual delivery (pull-to-refresh only). */
+    fun isManualDelivery(accountId: String): Boolean = deliveryFor(accountId) == AccountDelivery.MANUAL
+
     /** Every account checked in the background at all (INSTANT or PERIODIC). */
     fun watchedCredentials(): List<AccountCredentials> =
-        allCredentials().filter { deliveryFor(it.id) != AccountDelivery.ON_OPEN }
+        allCredentials().filter { deliveryFor(it.id).isBackgroundWatched }
 
     /** Every account that should hold a live connection or UnifiedPush (INSTANT). */
     fun instantCredentials(): List<AccountCredentials> =

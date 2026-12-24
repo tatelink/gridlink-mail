@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * What the composer's send button actually does.
@@ -226,6 +227,48 @@ class GridlinkOutboxSender(
         if (lenient) made.getOrNull() else made.getOrThrow()
     }
 
+    /**
+     * Embedded `data:image/...;base64,...` logos extracted from an HTML signature as real inline
+     * `cid:` parts, spooled locally for IMAP and uploaded as blobs for JMAP so mail clients that
+     * block `data:` URIs render company logos reliably.
+     */
+    private suspend fun signatureParts(
+        credentials: AccountCredentials,
+        images: List<SignatureInlineImage>,
+        lenient: Boolean,
+    ): List<EmailBodyPart> = images.mapNotNull { image ->
+        val made = runCatching {
+            if (credentials.protocol == MailProtocol.IMAP) {
+                val file = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "outgoing").apply { mkdirs() }
+                    val safePrefix = image.cid.substringBefore('@').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    File(dir, "${System.nanoTime()}-$safePrefix-${image.fileName}").apply {
+                        writeBytes(image.bytes)
+                    }
+                }
+                EmailBodyPart(
+                    partId = file.absolutePath,
+                    type = image.mimeType,
+                    size = file.length(),
+                    name = image.fileName,
+                    disposition = "inline",
+                    cid = image.cid,
+                )
+            } else {
+                repository.uploadAttachment(
+                    credentials,
+                    image.bytes,
+                    image.mimeType,
+                    image.fileName,
+                    "inline",
+                    image.cid,
+                )
+            }
+        }
+        (made.exceptionOrNull() as? CancellationException)?.let { throw it }
+        if (lenient) made.getOrNull() else made.getOrThrow()
+    }
+
     override suspend fun enqueue(request: GridlinkComposeRequest): suspend () -> Unit {
         val draft = request.draft
         // Re-read rather than closing over what [check] saw. The two calls are a user-visible moment
@@ -233,6 +276,8 @@ class GridlinkOutboxSender(
         // happens to be current now.
         val origin = origin(draft) ?: error(context.getString(R.string.gl_thread_send_no_account_send))
         val formatted = draft.formattedBody()
+        val preparedSig = draft.signatureHtml?.takeIf { it.isNotBlank() }?.let(::extractSignatureDataImages)
+        val plainSig = plainSignatureFromHtmlBlock(draft.signatureHtml)
         val id = repository.enqueueSend(
             credentials = origin.credentials,
             fromName = origin.fromName,
@@ -249,15 +294,19 @@ class GridlinkOutboxSender(
             // composer opens. The body the user edits stays the words they typed, which is what lets
             // the block on screen be un-editable furniture, and it is what keeps "did they touch
             // anything" (see [GridlinkComposeState.closeRequest]) answerable.
-            body = gridlinkQuotedPlain(formattedPlain(formatted), draft.quoted),
+            body = gridlinkQuotedPlain(formattedPlain(formatted) + plainSig, draft.quoted),
             // See [GridlinkComposeDraft.formattedBody]: the HTML goes out on every send, formatted
             // or not, because it is also what protects a plain message from format=flowed reflow.
             // It is also the part that carries the original's own formatting into the quote.
-            htmlBody = gridlinkQuotedHtml(formattedHtml(formatted), draft.quoted),
+            htmlBody = gridlinkQuotedHtml(
+                appendHtmlSignature(formattedHtml(formatted), preparedSig?.html),
+                draft.quoted,
+            ),
             // The staged parts, not the chips. [check] has already refused any chip with no file
             // behind it, so this cannot silently shorten the message.
             attachments = attacher?.parts(draft.attachments).orEmpty() +
-                pictureParts(origin.credentials, draft.pictures, lenient = false),
+                pictureParts(origin.credentials, draft.pictures, lenient = false) +
+                signatureParts(origin.credentials, preparedSig?.images.orEmpty(), lenient = false),
             // 🔴 The hold is the ring. If these two ever disagree the bar is lying in one direction
             // or the other: a shorter hold sends while the ring still offers to stop it, a longer
             // one leaves the message recallable after the offer is gone.
@@ -292,7 +341,7 @@ class GridlinkOutboxSender(
         val origin = origin(draft) ?: error(context.getString(R.string.gl_thread_send_no_account_draft))
         val credentials = origin.credentials
         val emptied = draft.recipients.isEmpty() && draft.cc.isEmpty() && draft.subject.isBlank() &&
-            draft.body.isBlank() && draft.attachments.isEmpty()
+            draft.body.isBlank() && draft.pictures.isEmpty() && draft.attachments.isEmpty()
         if (emptied) {
             // The composer only reports an empty draft when there IS a server copy to retire
             // (an emptied fresh compose reports null and never reaches here): the user opened a
@@ -303,6 +352,8 @@ class GridlinkOutboxSender(
             return
         }
         val formatted = draft.formattedBody()
+        val preparedSig = draft.signatureHtml?.takeIf { it.isNotBlank() }?.let(::extractSignatureDataImages)
+        val plainSig = plainSignatureFromHtmlBlock(draft.signatureHtml)
         repository.saveDraft(
             credentials = credentials,
             fromName = origin.fromName,
@@ -319,17 +370,21 @@ class GridlinkOutboxSender(
             // is the whole message, and a reply saved and reopened tomorrow has no [GridlinkQuote]
             // any more (see [GridlinkComposeDraft.quoted]). Left out here, closing a reply would
             // silently drop the original, and the reopened draft would send without it.
-            body = gridlinkQuotedPlain(formattedPlain(formatted), draft.quoted),
+            body = gridlinkQuotedPlain(formattedPlain(formatted) + plainSig, draft.quoted),
             // 🔴 The marks live in this part and nowhere else, and reopening the draft reads them
             // back out of it with [parseFormattedHtml]. Without it a draft closed with a bolded
             // word reopens plain, and the user's next act is to send it.
-            htmlBody = gridlinkQuotedHtml(formattedHtml(formatted), draft.quoted),
+            htmlBody = gridlinkQuotedHtml(
+                appendHtmlSignature(formattedHtml(formatted), preparedSig?.html),
+                draft.quoted,
+            ),
             // A draft keeps its files, so closing the composer on an attached message and reopening
             // it from Drafts finds the same message. Chips with nothing behind them are dropped
             // rather than refused: [check] does not run on a close, and a draft is allowed to be
             // less than a sendable message — which is the whole point of a draft.
             attachments = attacher?.parts(draft.attachments.filter { attacher.holds(it) }).orEmpty() +
-                pictureParts(credentials, draft.pictures, lenient = true),
+                pictureParts(credentials, draft.pictures, lenient = true) +
+                signatureParts(credentials, preparedSig?.images.orEmpty(), lenient = true),
             // Editing a saved draft replaces it in place rather than piling up a copy per close.
             replacesEmailId = origin.draftEmailId,
         )
@@ -351,6 +406,8 @@ class GridlinkOutboxSender(
             error(context.getString(R.string.gl_thread_send_later_no_pictures))
         }
         val origin = origin(draft) ?: error(context.getString(R.string.gl_thread_send_no_account_send))
+        val formatted = draft.formattedBody()
+        val plainSig = plainSignatureFromHtmlBlock(draft.signatureHtml)
         // Same shape [ComposeViewModel] writes: the entity is the message, held locally until its
         // worker fires. Nothing goes to the server until then, which is why cancelling a scheduled
         // send is a local row delete rather than a recall.
@@ -360,8 +417,11 @@ class GridlinkOutboxSender(
                 recipients = draft.recipients.joinToString(",") { it.email },
                 cc = draft.cc.joinToString(",") { it.email }.ifBlank { null },
                 subject = draft.subject,
-                textBody = gridlinkQuotedPlain(formattedPlain(draft.formattedBody()), draft.quoted),
-                htmlBody = gridlinkQuotedHtml(formattedHtml(draft.formattedBody()), draft.quoted),
+                textBody = gridlinkQuotedPlain(formattedPlain(formatted) + plainSig, draft.quoted),
+                htmlBody = gridlinkQuotedHtml(
+                    appendHtmlSignature(formattedHtml(formatted), draft.signatureHtml),
+                    draft.quoted,
+                ),
                 // The From line's choice, carried to the worker, which hands it to the engine
                 // exactly as a send-now would. Null here used to mean "whatever the engine picks
                 // at send time", which on JMAP is not the identity the composer showed.

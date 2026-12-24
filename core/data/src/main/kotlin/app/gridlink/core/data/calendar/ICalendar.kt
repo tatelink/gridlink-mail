@@ -61,8 +61,14 @@ data class ParsedEvent(
     val cancelled: Boolean get() = method == "CANCEL" || status == "CANCELLED"
 }
 
-/** One ATTENDEE line: its e-mail (mailto: stripped), optional CN, and the verbatim line. */
-data class Attendee(val email: String, val cn: String?, val raw: String)
+/** One ATTENDEE line: its e-mail (mailto: stripped), optional CN, verbatim line, status and role. */
+data class Attendee(
+    val email: String,
+    val cn: String? = null,
+    val raw: String = "",
+    val partstat: String = ICalendarInvites.DEFAULT_PARTSTAT,
+    val role: String = ICalendarInvites.DEFAULT_ROLE,
+)
 
 /**
  * The groups of an event an edit can have touched, [ICalendar.patchEvent]'s unit of rewriting.
@@ -75,7 +81,7 @@ data class Attendee(val email: String, val cn: String?, val raw: String)
  * app does, when "this and following" ends a series early by adding an UNTIL. EXDATEs and
  * overrides are not part of it: a removed day is [ICalendar.excludeOccurrence]'s job.
  */
-enum class EventField { TITLE, TIME, LOCATION, NOTES, CATEGORY, REMINDERS, RECURRENCE }
+enum class EventField { TITLE, TIME, LOCATION, NOTES, CATEGORY, REMINDERS, RECURRENCE, ATTENDEES }
 
 /**
  * How far an edit of a repeating event reaches, the answer to the question every calendar has to
@@ -140,7 +146,13 @@ object ICalendar {
             val seqLine = first("SEQUENCE")
             val uidLine = first("UID")
             val attendees = event.filter { it.name == "ATTENDEE" }.map {
-                Attendee(email = emailOf(it.value), cn = cnOf(it), raw = it.raw)
+                Attendee(
+                    email = emailOf(it.value),
+                    cn = cnOf(it),
+                    raw = it.raw,
+                    partstat = ICalendarInvites.partstatOf(it),
+                    role = ICalendarInvites.roleOf(it),
+                )
             }
 
             ParsedEvent(
@@ -329,7 +341,7 @@ object ICalendar {
     // A VEVENT's fields are what they are: every parameter below is one iCalendar property, and
     // bundling them into a holder would only move the same list somewhere else while putting a
     // second shape between the form and the wire.
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "LongMethod")
     fun buildEvent(
         uid: String,
         summary: String,
@@ -357,6 +369,9 @@ object ICalendar {
          * the mismatch. A rule with no UNTIL, or a date one, says the same thing either way.
          */
         rrule: String? = null,
+        organizerEmail: String? = null,
+        organizerCn: String? = null,
+        attendees: List<Attendee> = emptyList(),
     ): String {
         val lines = ArrayList<String>()
         lines += "BEGIN:VCALENDAR"
@@ -394,6 +409,7 @@ object ICalendar {
         location?.takeIf { it.isNotBlank() }?.let { lines += "LOCATION:${escapeText(it)}" }
         description?.takeIf { it.isNotBlank() }?.let { lines += "DESCRIPTION:${escapeText(it)}" }
         category?.takeIf { it.isNotBlank() }?.let { lines += "CATEGORIES:${escapeText(it)}" }
+        lines += ICalendarInvites.initialAttendeeLines(organizerEmail, organizerCn, attendees)
         lines += "SEQUENCE:0"
         // ACTION and TRIGGER are both REQUIRED in a VALARM (RFC 5545 §3.6.6), and DISPLAY alarms
         // additionally require a DESCRIPTION. A relative TRIGGER with no RELATED parameter is
@@ -927,7 +943,7 @@ object ICalendar {
      *   caller: [start] and [end] must then be wall times in the TARGET's zone, not the viewer's.
      */
     // One flat pass over the file's lines; the branches are the fields an edit can touch.
-    @Suppress("CyclomaticComplexMethod")
+    @Suppress("CyclomaticComplexMethod", "LongParameterList", "LongMethod")
     fun patchEvent(
         raw: String,
         uid: String,
@@ -945,8 +961,11 @@ object ICalendar {
         keepTimeSpelling: Boolean = false,
         /** The new RRULE value (no `RRULE:` prefix) when [EventField.RECURRENCE] is touched. */
         rrule: String? = null,
+        organizerEmail: String? = null,
+        organizerCn: String? = null,
+        attendees: List<Attendee> = emptyList(),
     ): String? {
-        if (touched.isEmpty()) return raw
+        if (touched.isEmpty() && attendees.isEmpty()) return raw
         val terminator = if ("\r\n" in raw) "\r\n" else "\n"
 
         val logicals = logicalLines(raw)
@@ -956,6 +975,15 @@ object ICalendar {
         val rule = ruleLines(touched, recurrenceId, rrule)
         val startsSeries = !allDay && rule.isNotEmpty() && propertyIn(logicals, target, "RRULE") == null
         val newSeriesZone = zone.takeIf { startsSeries && needsZone(stored, touched, it) }
+        val (rewriteAttendees, attendeeLines) = ICalendarInvites.patchEventAttendees(
+            logicals = logicals,
+            eventBegin = target.begin,
+            eventEnd = target.end,
+            touched = touched,
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            attendees = attendees,
+        )
 
         val replacements = buildList {
             addAll(
@@ -967,9 +995,20 @@ object ICalendar {
             } else if (EventField.TIME in touched) {
                 addAll(timeLines(keep, allDay, start, end, zone))
             }
+            addAll(attendeeLines)
             if (EventField.TIME in touched) add("SEQUENCE:${target.sequence + 1}")
         }
-        val removed = removedNames(touched) + if (newSeriesZone != null) setOf("DTSTART", "DTEND") else emptySet()
+        val removed = buildSet {
+            addAll(removedNames(touched))
+            if (newSeriesZone != null) {
+                add("DTSTART")
+                add("DTEND")
+            }
+            if (rewriteAttendees) {
+                add("ATTENDEE")
+                if (EventField.ATTENDEES in touched && attendees.isEmpty()) add("ORGANIZER")
+            }
+        }
 
         val out = ArrayList<String>()
         for (i in logicals.indices) {
@@ -1125,6 +1164,27 @@ object ICalendar {
     private val RULE_AND_SCHEDULE = setOf(
         "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "SEQUENCE",
     )
+
+    /**
+     * Update one attendee's `PARTSTAT` inside a stored `.ics` (or append the `ATTENDEE` line if
+     * missing when applying an incoming `METHOD:REPLY`).
+     */
+    fun patchAttendeePartstat(
+        raw: String,
+        uid: String?,
+        attendeeEmail: String,
+        attendeeCn: String?,
+        partstat: String,
+    ): String? = ICalendarInvites.patchAttendeePartstat(raw, uid, attendeeEmail, attendeeCn, partstat)
+
+    /** Wrap or rewrite a stored VEVENT `.ics` into an iTIP `METHOD:REQUEST` VCALENDAR (RFC 5546). */
+    fun buildInviteRequest(rawEventIcs: String): String = ICalendarInvites.buildInviteRequest(rawEventIcs)
+
+    /**
+     * Wrap or rewrite a stored VEVENT `.ics` into an iTIP `METHOD:CANCEL` VCALENDAR (RFC 5546)
+     * with `STATUS:CANCELLED` and bumped `SEQUENCE`.
+     */
+    fun buildInviteCancel(rawEventIcs: String): String = ICalendarInvites.buildInviteCancel(rawEventIcs)
 
     private fun organizerLine(event: ParsedEvent): String? {
         val email = event.organizerEmail?.takeIf { it.isNotBlank() } ?: return null

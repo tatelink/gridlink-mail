@@ -1,6 +1,7 @@
 package app.gridlink.core.data.calendar
 
 import app.gridlink.core.jmap.model.JmapCalendarEvent
+import app.gridlink.core.jmap.model.JmapCalendarParticipant
 import app.gridlink.core.jmap.model.JmapRecurrenceRule
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -86,6 +87,11 @@ object JsCalendar {
         // means: the same wall clock wherever you are. It is not UTC, and defaulting to UTC would
         // move every all-day event by up to a day for anyone west of Greenwich.
         val zone = event.timeZone?.toZoneIdOrNull() ?: fallbackZone
+        val organizerParticipant = event.participants.values.firstOrNull {
+            it.roles["owner"] == true || it.roles["chair"] == true
+        }
+        val organizerEmail = event.organizerEmail() ?: organizerParticipant?.address()
+        val organizerCn = organizerParticipant?.name?.trim()?.takeIf { it.isNotEmpty() }
         return ParsedCalendarEvent(
             uid = event.uid,
             summary = event.title.takeIf { it.isNotBlank() },
@@ -98,7 +104,9 @@ object JsCalendar {
             rrule = event.recurrenceRule?.let { toRrule(it) },
             exDates = event.excludedDates(),
             recurrenceId = null,
-            organizerEmail = event.organizerEmail(),
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            attendees = event.attendeesList(),
             description = event.description?.takeIf { it.isNotBlank() },
             descriptionIsHtml = event.descriptionIsHtml(),
             attachments = event.enclosures(),
@@ -281,4 +289,47 @@ object JsCalendar {
         }
 
     private fun String.toZoneIdOrNull(): ZoneId? = runCatching { ZoneId.of(trim()) }.getOrNull()
+
+    private fun JmapCalendarEvent.attendeesList(): List<Attendee> {
+        val org = organizerEmail()
+        return participants.values
+            .mapNotNull { participant ->
+                val hasGuestRole = participant.roles["attendee"] == true ||
+                    participant.roles["required"] == true ||
+                    participant.roles["optional"] == true ||
+                    participant.roles["informational"] == true
+                val isOwnerOrChair = participant.roles["owner"] == true || participant.roles["chair"] == true
+                val email = participant.address() ?: return@mapNotNull null
+                val isSynthesizedOrganizer = org != null &&
+                    email.equals(org, ignoreCase = true) &&
+                    !hasGuestRole
+                if ((isOwnerOrChair && !hasGuestRole) || isSynthesizedOrganizer) {
+                    null
+                } else {
+                    Attendee(
+                        email = email,
+                        cn = participant.name?.trim()?.takeIf { it.isNotEmpty() },
+                        partstat = participant.icalPartstat(),
+                        role = participant.icalRole(),
+                    )
+                }
+            }
+            .distinctBy { it.email.trim().lowercase() }
+    }
+
+    private fun JmapCalendarParticipant.icalPartstat(): String =
+        when (participationStatus?.trim()?.lowercase()) {
+            "accepted" -> "ACCEPTED"
+            "tentative" -> "TENTATIVE"
+            "declined" -> "DECLINED"
+            "delegated" -> "DELEGATED"
+            else -> "NEEDS-ACTION"
+        }
+
+    private fun JmapCalendarParticipant.icalRole(): String = when {
+        roles["chair"] == true -> "CHAIR"
+        roles["optional"] == true -> "OPT-PARTICIPANT"
+        roles["informational"] == true -> "NON-PARTICIPANT"
+        else -> "REQ-PARTICIPANT"
+    }
 }

@@ -14,6 +14,7 @@ import app.gridlink.container
 import app.gridlink.core.data.account.CalendarPrefs
 import app.gridlink.core.data.account.calendarPrefKey
 import app.gridlink.core.data.account.calendarPrefsFor
+import app.gridlink.core.data.calendar.Attendee
 import app.gridlink.core.data.calendar.CalendarOccurrence
 import app.gridlink.core.data.calendar.EventEditScope
 import app.gridlink.core.data.calendar.EventField
@@ -33,6 +34,8 @@ import app.gridlink.ui.gridlink.GridlinkContactWriter
 import app.gridlink.ui.gridlink.GridlinkDavMapping
 import app.gridlink.ui.gridlink.GridlinkEvent
 import app.gridlink.ui.gridlink.GridlinkEventEditScope
+import app.gridlink.ui.gridlink.GridlinkGuest
+import app.gridlink.ui.gridlink.GridlinkGuestStatus
 import app.gridlink.ui.gridlink.GridlinkUndoEventDelete
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +148,28 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
     /** Put the held event back. Nothing was sent, so there is nothing to ask the server for. */
     fun undoEventDelete() = eventDeletes.undo()
 
+    /** Commit an in-calendar RSVP on an invited event and deliver an iTIP REPLY when needed. */
+    fun respondToEventInvite(event: GridlinkEvent, partstat: String) {
+        val id = accountId.value ?: return
+        val href = GridlinkDavMapping.eventEdit(event.handle).first
+        if (href.isBlank()) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val ok = repo.respondToCalendarEvent(id, href, partstat)
+                if (!ok) {
+                    Log.w(TAG, "calendar RSVP failed: $href ($partstat)")
+                    say(app, text(R.string.gl_cal_invite_failed))
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Log.w(TAG, "calendar RSVP threw", t)
+                say(app, text(R.string.gl_cal_invite_failed))
+            }
+        }
+    }
+
     /** Send the held delete, if there is one. Safe to call twice. */
     fun commitEventDelete() = eventDeletes.commit()
 
@@ -178,8 +203,17 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
      * derives the same value the same way for [app.gridlink.ui.gridlink.GridlinkBook.ownDomain], and
      * the two have to agree.
      */
-    private val ownDomain: Flow<String> = combine(accountId, store.accountsFlow) { id, accounts ->
-        accounts.firstOrNull { it.id == id }?.username?.substringAfter('@', "").orEmpty()
+    private data class OwnIdentity(val domain: String, val emails: Set<String>)
+
+    private val ownIdentity: Flow<OwnIdentity> = combine(accountId, store.accountsFlow) { id, accounts ->
+        val account = accounts.firstOrNull { it.id == id }
+        val domain = account?.username?.substringAfter('@', "").orEmpty()
+        val identityEmails = id?.let { store.identities(it).map { ident -> ident.email } }.orEmpty()
+        val emails = (identityEmails + listOfNotNull(account?.username))
+            .map { it.trim().lowercase() }
+            .filter { '@' in it }
+            .toSet()
+        OwnIdentity(domain = domain, emails = emails)
     }.distinctUntilChanged()
 
     private data class Span(val accountId: String, val from: LocalDate, val to: LocalDate)
@@ -248,9 +282,11 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
 
     /** The Calendar tab, as [app.gridlink.ui.gridlink.GridlinkRoot] takes it. */
     val calendar: StateFlow<GridlinkCalendarContent> =
-        combine(shown, calendarPrimed, anchor, ownDomain, calendarError) { frame, ready, today, domain, error ->
+        combine(shown, calendarPrimed, anchor, ownIdentity, calendarError) { frame, ready, today, own, error ->
             GridlinkCalendarContent(
-                events = frame.occurrences.map { GridlinkDavMapping.event(it, domain, frame.calendars, eventText()) },
+                events = frame.occurrences.map {
+                    GridlinkDavMapping.event(it, own.domain, frame.calendars, eventText(), own.emails)
+                },
                 today = today,
                 loading = !ready,
                 window = today.minusDays(WINDOW_BACK_DAYS)..today.plusDays(WINDOW_FORWARD_DAYS),
@@ -324,6 +360,8 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                 // repository pick the account's first shown calendar.
                 collectionUrl = event.calendarId,
                 rrule = event.rrule,
+                guests = event.guests.map { it.toAttendee() },
+                sendInvites = event.sendInvites,
             )
             if (outcome.succeeded) {
                 Log.i(TAG, "created event ${outcome.href}")
@@ -398,6 +436,11 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                     add(EventField.REMINDERS)
                 }
                 if (edited.rrule != before.rrule) add(EventField.RECURRENCE)
+                if (edited.guests.map { it.email.trim().lowercase() } !=
+                    before.guests.map { it.email.trim().lowercase() }
+                ) {
+                    add(EventField.ATTENDEES)
+                }
             }
             // The href the file lives at, and which day of a series was on screen. The ticket is
             // taken apart by the same object that assembled it; nothing here parses it by hand.
@@ -420,6 +463,8 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                     GridlinkEventEditScope.ALL_EVENTS -> EventEditScope.WHOLE_SERIES
                 },
                 rrule = edited.rrule,
+                guests = edited.guests.map { it.toAttendee() },
+                sendInvites = edited.sendInvites,
             )
             if (!outcome.succeeded) {
                 Log.w(TAG, "update event failed: ${outcome.error}")
@@ -810,3 +855,14 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
         const val SUBSCRIPTION_GRACE_MS = 5_000L
     }
 }
+
+private fun GridlinkGuest.toAttendee(): Attendee = Attendee(
+    email = email,
+    cn = name,
+    partstat = when (status) {
+        GridlinkGuestStatus.GOING -> "ACCEPTED"
+        GridlinkGuestStatus.MAYBE -> "TENTATIVE"
+        GridlinkGuestStatus.DECLINED -> "DECLINED"
+        GridlinkGuestStatus.WAITING -> "NEEDS-ACTION"
+    },
+)

@@ -44,7 +44,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.gridlink.R
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkRadii
@@ -649,6 +648,7 @@ fun GridlinkDetailActionItem(
             tint = colors.textPrimary,
             modifier = Modifier.size(20.dp),
         )
+        val maxSize = gridlinkPillLabelMaxSp(GridlinkType.toolbarLabel.fontSize)
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
@@ -656,7 +656,11 @@ fun GridlinkDetailActionItem(
             maxLines = 1,
             // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
             // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
-            autoSize = TextAutoSize.StepBased(PILL_LABEL_MIN, GridlinkType.toolbarLabel.fontSize, 0.5.sp),
+            autoSize = TextAutoSize.StepBased(
+                gridlinkPillLabelMinSp(maxSize),
+                maxSize,
+                gridlinkPillLabelStepSp(),
+            ),
             softWrap = false,
             // The Column centred it before; now that the Text owns the whole slot, it centres itself.
             textAlign = TextAlign.Center,
@@ -666,10 +670,9 @@ fun GridlinkDetailActionItem(
             // 🔴 [fillMaxWidth] is what MAKES that ellipsis work, and it was missing. A centred Text
             // measures to its own content, so a label wider than its slot overflowed the Column and
             // was sliced by the pill's clip: "Copy address" lost the right half of its final letter
-            // on the unfolded Fold, reported 2026-08-16. Overflow only ellipsizes when the layout
-            // width is the constraint, so the Text has to be handed the slot's width to know it has
-            // run out. Now a label too long for its slot degrades honestly at every width.
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            // on the unfolded Fold, reported 2026-08-16. Horizontal inset keeps tall large-font
+            // baselines clear of the 24dp capsule corners too (#46).
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp),
         )
     }
 }
@@ -722,12 +725,22 @@ fun GridlinkDetailAccentButton(
             tint = onAccent,
             modifier = Modifier.size(20.dp),
         )
+        val maxSize = gridlinkPillLabelMaxSp(GridlinkType.toolbarLabel.fontSize)
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
             color = onAccent,
+            textAlign = TextAlign.Center,
             maxLines = 1,
-            modifier = Modifier.padding(top = 2.dp),
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(
+                gridlinkPillLabelMinSp(maxSize),
+                maxSize,
+                gridlinkPillLabelStepSp(),
+            ),
+            // Inset for the narrower chord near the bottom of the 64dp circle (#46).
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp),
         )
     }
 }

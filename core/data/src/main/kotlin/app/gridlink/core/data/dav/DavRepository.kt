@@ -5,6 +5,7 @@ import app.gridlink.core.data.account.AccountStore
 import app.gridlink.core.data.account.AuthType
 import app.gridlink.core.data.account.JMAP_CALENDAR_KEY
 import app.gridlink.core.data.account.calendarPrefKey
+import app.gridlink.core.data.calendar.Attendee
 import app.gridlink.core.data.calendar.CalendarAttachment
 import app.gridlink.core.data.calendar.CalendarAttachmentSource
 import app.gridlink.core.data.calendar.CalendarOccurrence
@@ -13,6 +14,8 @@ import app.gridlink.core.data.calendar.EventField
 import app.gridlink.core.data.calendar.ICalendar
 import app.gridlink.core.data.calendar.ICalendarStream
 import app.gridlink.core.data.calendar.JsCalendarWrite
+import app.gridlink.core.data.calendar.ParsedCalendarEvent
+import app.gridlink.core.data.calendar.ParsedEvent
 import app.gridlink.core.data.contacts.ContactEdit
 import app.gridlink.core.data.contacts.ContactPayload
 import app.gridlink.core.data.contacts.VCardWrite
@@ -118,6 +121,22 @@ data class CalendarEditOutcome(
 )
 
 /**
+ * Decoupled iTIP mail delivery hook so [DavRepository] can send `METHOD:REQUEST`, `METHOD:CANCEL`,
+ * and `METHOD:REPLY` emails on servers without `calendar-auto-schedule` (RFC 6638) without
+ * coupling directly to [app.gridlink.core.data.mail.MailRepository].
+ */
+fun interface CalendarInviteMailer {
+    suspend fun send(
+        accountId: String,
+        recipients: List<String>,
+        subject: String,
+        bodyText: String,
+        ics: String,
+        method: String,
+    )
+}
+
+/**
  * The Calendar and Contacts tabs' offline-first store.
  *
  * Reads come from Room and only from Room, exactly as mail does: [syncCalendars] and [syncContacts]
@@ -164,6 +183,8 @@ class DavRepository(
      * the real one. Consulted only when the account has no explicit server to go to.
      */
     private val srvResolver: SrvResolver = SrvResolver.None,
+    /** Optional iTIP mailer for servers that do not advertise RFC 6638 `calendar-auto-schedule`. */
+    private val mailSender: CalendarInviteMailer? = null,
 ) {
 
     // ---- Reads -------------------------------------------------------------------------------
@@ -629,7 +650,7 @@ class DavRepository(
     // Every early exit here is a refusal carrying its own reason, and the reason is the point: they
     // are what the card or the form shows instead of a save. One exit would mean assembling that
     // sentence into a variable and falling through past checks that no longer apply.
-    @Suppress("ReturnCount")
+    @Suppress("ReturnCount", "LongMethod", "LongParameterList")
     suspend fun createEvent(
         accountId: String,
         title: String,
@@ -664,6 +685,10 @@ class DavRepository(
          * inference cannot express a meeting running three days, and an invitation can.
          */
         endDate: LocalDate? = null,
+        organizerEmail: String? = null,
+        organizerCn: String? = null,
+        guests: List<Attendee> = emptyList(),
+        sendInvites: Boolean = false,
     ): DavWriteOutcome {
         if (accountStore.account(accountId)?.syncSelection?.calendar != true) {
             return DavWriteOutcome(error = "Turn on calendar sync for this account to save events")
@@ -684,6 +709,30 @@ class DavRepository(
         val eventUid = fileSafeUid(uid)
         val startAt = LocalDateTime.of(date, start ?: LocalTime.MIDNIGHT)
         val endAt = newEventEnd(date, start, end, endDate)
+        val (resolvedOrgEmail, resolvedOrgCn) = resolveEventOrganizer(
+            accountId = accountId,
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            hasGuests = guests.isNotEmpty(),
+        )
+        val ics = ICalendar.buildEvent(
+            uid = eventUid,
+            summary = title,
+            start = startAt,
+            end = endAt,
+            allDay = allDay,
+            zone = displayZone,
+            location = location,
+            description = description,
+            nowMillis = nowMillis,
+            category = category,
+            reminders = reminders,
+            rrule = rrule,
+            organizerEmail = resolvedOrgEmail,
+            organizerCn = resolvedOrgCn,
+            attendees = guests,
+        )
+        val inviteDelivery = newInviteDelivery(title, startAt, allDay, location, ics, guests, sendInvites)
 
         // 🔴 A JMAP-keyed calendar cannot be written to over CalDAV: `jmap:calendar/<id>` is this
         // app's own key, not a URL, and a PUT against it would 404 (or worse, hit something else
@@ -703,26 +752,16 @@ class DavRepository(
                 category = category,
                 reminders = reminders,
                 rrule = rrule,
+                organizerEmail = resolvedOrgEmail,
+                organizerCn = resolvedOrgCn,
+                attendees = guests,
             )
-            return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
+            val outcome = writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
                 client.createCalendarEvent(session, jmapAccountId, event, auth)
             }.savedIn(accountId, DavCollectionEntity.KIND_CALENDAR)
+            if (outcome.succeeded) deliverItipIfNeeded(accountId, target, server, dav, inviteDelivery)
+            return outcome
         }
-
-        val ics = ICalendar.buildEvent(
-            uid = eventUid,
-            summary = title,
-            start = startAt,
-            end = endAt,
-            allDay = allDay,
-            zone = displayZone,
-            location = location,
-            description = description,
-            nowMillis = nowMillis,
-            category = category,
-            reminders = reminders,
-            rrule = rrule,
-        )
 
         val written = try {
             client.create(target, "$eventUid.ics", dav, DavKind.CALENDAR, ics)
@@ -741,6 +780,7 @@ class DavRepository(
         }
         eventDao.deleteForFile(accountId, written.href, DavMappers.hrefPrefix(written.href))
         eventDao.upsertAll(rows)
+        deliverItipIfNeeded(accountId, target, server, dav, inviteDelivery)
         return DavWriteOutcome(href = written.href).savedIn(accountId, DavCollectionEntity.KIND_CALENDAR)
     }
 
@@ -775,6 +815,7 @@ class DavRepository(
      * @param recurrenceDay which occurrence was being looked at, in the series' own zone; null for
      *   an event that does not repeat.
      */
+    @Suppress("CyclomaticComplexMethod", "LongMethod", "ReturnCount", "LongParameterList")
     suspend fun updateEvent(
         accountId: String,
         href: String,
@@ -797,6 +838,8 @@ class DavRepository(
         endDate: LocalDate? = null,
         /** The series' new RRULE, read only when [touched] holds [EventField.RECURRENCE]. */
         rrule: String? = null,
+        guests: List<Attendee> = emptyList(),
+        sendInvites: Boolean = false,
     ): DavWriteOutcome {
         if (accountStore.account(accountId)?.syncSelection?.calendar != true) {
             return DavWriteOutcome(error = "Turn on calendar sync for this account to save events")
@@ -891,6 +934,12 @@ class DavRepository(
         // cached the row is the one that writes it back. `remoteId` is what says which that was: an
         // account that switched from CalDAV to JMAP keeps its old href (see
         // `CalendarEventEntity.remoteId`), so reading the id back out of the href would miss it.
+        val (selfEmail, selfCn) = organizerIdentityFor(accountId)
+        val effectiveGuests = if (guests.isNotEmpty() || EventField.ATTENDEES in touched) {
+            guests
+        } else {
+            (target ?: master)?.attendees.orEmpty()
+        }
         val remoteId = row.remoteId
         if (remoteId != null) {
             val patch = JsCalendarWrite.patch(
@@ -906,9 +955,13 @@ class DavRepository(
                 reminders = reminders,
                 instance = instanceKey,
                 rrule = rrule,
+                organizerEmail = selfEmail,
+                organizerCn = selfCn,
+                attendees = guests,
+                existingRaw = row.raw,
             )
             if (patch.isEmpty()) return DavWriteOutcome(href = href)
-            return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
+            val outcome = writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
                 val write = if (instanceKey == null) {
                     patch
                 } else {
@@ -917,6 +970,39 @@ class DavRepository(
                 client.updateCalendarEvent(session, jmapAccountId, remoteId, write, auth)
                 remoteId
             }
+            if (outcome.succeeded && effectiveGuests.isNotEmpty() && sendInvites) {
+                val updatedIcs = ICalendar.buildEvent(
+                    uid = row.uid,
+                    summary = title,
+                    start = startLdt,
+                    end = endLdt,
+                    allDay = allDay,
+                    zone = writeZone,
+                    location = location,
+                    description = description,
+                    nowMillis = System.currentTimeMillis(),
+                    category = category,
+                    reminders = reminders,
+                    rrule = rrule ?: master?.rrule,
+                    organizerEmail = master?.organizerEmail ?: selfEmail,
+                    organizerCn = master?.organizerCn ?: selfCn,
+                    attendees = effectiveGuests,
+                )
+                deliverItipIfNeeded(
+                    accountId = accountId,
+                    collectionUrl = row.collectionUrl,
+                    server = server,
+                    dav = dav,
+                    delivery = ItipDelivery(
+                        guests = effectiveGuests,
+                        subject = "Updated invitation: $title",
+                        summaryText = inviteSummaryText(title, startLdt, allDay, location),
+                        ics = ICalendar.buildInviteRequest(updatedIcs),
+                        method = "REQUEST",
+                    ),
+                )
+            }
+            return outcome
         }
 
         val patched = when {
@@ -961,13 +1047,16 @@ class DavRepository(
                 recurrenceId = if (thisOne) recurrenceDay else null,
                 keepTimeSpelling = repeating,
                 rrule = rrule,
+                organizerEmail = selfEmail,
+                organizerCn = selfCn,
+                attendees = guests,
             )
         } ?: return DavWriteOutcome(error = "This event could not be read for editing. Sync first.")
 
         val written = try {
             client.update(row.collectionUrl, href, dav, DavKind.CALENDAR, patched, row.etag)
         } catch (e: DavException) {
-            if (e.code == 412) {
+            if (e.code == HTTP_PRECONDITION_FAILED) {
                 // Someone else edited this event since our sync. Pull their version so the user is
                 // looking at the truth when they try again; merging silently would pick a winner
                 // for them.
@@ -976,7 +1065,23 @@ class DavRepository(
             }
             return DavWriteOutcome(error = describe(e))
         }
-        return cacheRewrittenEvent(accountId, row.collectionUrl, written.href, written.etag, patched)
+        val cached = cacheRewrittenEvent(accountId, row.collectionUrl, written.href, written.etag, patched)
+        if (cached.succeeded && effectiveGuests.isNotEmpty() && sendInvites) {
+            deliverItipIfNeeded(
+                accountId = accountId,
+                collectionUrl = row.collectionUrl,
+                server = server,
+                dav = dav,
+                delivery = ItipDelivery(
+                    guests = effectiveGuests,
+                    subject = "Updated invitation: $title",
+                    summaryText = inviteSummaryText(title, startLdt, allDay, location),
+                    ics = ICalendar.buildInviteRequest(patched),
+                    method = "REQUEST",
+                ),
+            )
+        }
+        return cached
     }
 
     /**
@@ -1032,7 +1137,12 @@ class DavRepository(
      * @param href the event's FILE href (an override row's `#day` suffix is not a file).
      */
     @Suppress("ReturnCount")
-    suspend fun deleteEvent(accountId: String, href: String): DavWriteOutcome {
+    suspend fun deleteEvent(
+        accountId: String,
+        href: String,
+        guests: List<Attendee> = emptyList(),
+        sendInvites: Boolean = false,
+    ): DavWriteOutcome {
         if (accountStore.account(accountId)?.syncSelection?.calendar != true) {
             return DavWriteOutcome(error = "Turn on calendar sync for this account to delete events")
         }
@@ -1061,8 +1171,8 @@ class DavRepository(
             } catch (e: DavException) {
                 when (e.code) {
                     // Already gone is what was asked for.
-                    404, HTTP_GONE -> Unit
-                    412 -> {
+                    HTTP_NOT_FOUND, HTTP_GONE -> Unit
+                    HTTP_PRECONDITION_FAILED -> {
                         syncCalendars(accountId)
                         return eventConflict()
                     }
@@ -1071,7 +1181,382 @@ class DavRepository(
             }
         }
         eventDao.deleteForFile(accountId, href, DavMappers.hrefPrefix(href))
+        maybeSendCancelNotice(accountId, row, guests, sendInvites, server, dav)
         return DavWriteOutcome(href = href)
+    }
+
+    /**
+     * Record an attendee's incoming `METHOD:REPLY` status on the matching cached & server event.
+     * Returns true when a calendar event was found and updated.
+     */
+    @Suppress("ReturnCount")
+    suspend fun applyAttendeeReply(
+        accountId: String,
+        uid: String,
+        attendeeEmail: String,
+        attendeeCn: String?,
+        partstat: String,
+    ): Boolean {
+        if (uid.isBlank() || attendeeEmail.isBlank()) return false
+        if (accountStore.account(accountId)?.syncSelection?.calendar != true) return false
+        val row = eventDao.byUid(accountId, uid.trim(), null) ?: return false
+        val (dav, server) = (access(accountId) as? Access.Ready)?.let { it.dav to it.server } ?: return false
+        val normalized = partstat.trim().uppercase()
+        val master = DavMappers.reparse(row, zone()).firstOrNull { it.recurrenceId == null }
+        val prior = master?.attendees?.firstOrNull { it.email.equals(attendeeEmail.trim(), ignoreCase = true) }
+        if (prior?.partstat.equals(normalized, ignoreCase = true)) return false
+        val update = AttendeeStatusUpdate(email = attendeeEmail, cn = attendeeCn, partstat = normalized)
+        return updateStoredPartstat(accountId, row, server, dav, update)
+    }
+
+    /**
+     * Update our own `PARTSTAT` on an invited calendar event and send an iTIP `METHOD:REPLY` email
+     * to the organiser when the server does not implement RFC 6638 `calendar-auto-schedule`.
+     */
+    @Suppress("ReturnCount")
+    suspend fun respondToCalendarEvent(
+        accountId: String,
+        eventHrefOrId: String,
+        partstat: String,
+    ): Boolean {
+        if (eventHrefOrId.isBlank() || partstat.isBlank()) return false
+        if (accountStore.account(accountId)?.syncSelection?.calendar != true) return false
+        val (dav, server) = (access(accountId) as? Access.Ready)?.let { it.dav to it.server } ?: return false
+        val row = findRowForRsvp(accountId, eventHrefOrId) ?: return false
+        val master = masterEventOf(row) ?: return false
+        val (ourEmail, ourCn) = resolveRsvpIdentity(accountId, master) ?: return false
+        val update = AttendeeStatusUpdate(email = ourEmail, cn = ourCn, partstat = partstat.trim().uppercase())
+
+        if (!updateStoredPartstat(accountId, row, server, dav, update)) return false
+        maybeSendReplyMail(accountId, row, master, server, dav, update)
+        return true
+    }
+
+    private suspend fun findRowForRsvp(accountId: String, eventHrefOrId: String): CalendarEventEntity? {
+        val cleanKey = eventHrefOrId.removePrefix("dav:").substringBefore("|@").substringBefore('#')
+        return eventDao.byHref(accountId, cleanKey)
+            ?: eventDao.byHref(accountId, eventHrefOrId)
+            ?: eventDao.byUid(accountId, cleanKey, null)
+    }
+
+    private fun masterEventOf(row: CalendarEventEntity): ParsedCalendarEvent? {
+        val parsedList = DavMappers.reparse(row, zone())
+        return parsedList.firstOrNull { it.recurrenceId == null } ?: parsedList.firstOrNull()
+    }
+
+    private fun resolveRsvpIdentity(
+        accountId: String,
+        master: ParsedCalendarEvent,
+    ): Pair<String, String?>? {
+        val selfAddresses = selfEmailsFor(accountId)
+        val matchedSelf = master.attendees.firstOrNull { it.email.trim().lowercase() in selfAddresses }
+        val (fallbackEmail, fallbackCn) = organizerIdentityFor(accountId)
+        val ourEmail = matchedSelf?.email ?: fallbackEmail ?: return null
+        return ourEmail to (matchedSelf?.cn ?: fallbackCn)
+    }
+
+    private suspend fun updateStoredPartstat(
+        accountId: String,
+        row: CalendarEventEntity,
+        server: String,
+        dav: DavCredentials,
+        update: AttendeeStatusUpdate,
+    ): Boolean = if (row.remoteId != null) {
+        respondOverJmap(accountId, row, row.remoteId, server, dav, update)
+    } else {
+        respondOverDav(accountId, row, dav, update)
+    }
+
+    private suspend fun respondOverJmap(
+        accountId: String,
+        row: CalendarEventEntity,
+        remoteId: String,
+        server: String,
+        dav: DavCredentials,
+        update: AttendeeStatusUpdate,
+    ): Boolean {
+        val patch = JsCalendarWrite.patchParticipantStatus(row.raw, update.email, update.cn, update.partstat)
+            ?: return false
+        return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
+            client.updateCalendarEvent(session, jmapAccountId, remoteId, patch, auth)
+            remoteId
+        }.succeeded
+    }
+
+    private suspend fun respondOverDav(
+        accountId: String,
+        row: CalendarEventEntity,
+        dav: DavCredentials,
+        update: AttendeeStatusUpdate,
+    ): Boolean {
+        val patched = ICalendar.patchAttendeePartstat(row.raw, row.uid, update.email, update.cn, update.partstat)
+            ?: return false
+        val written = try {
+            client.update(row.collectionUrl, row.href, dav, DavKind.CALENDAR, patched, row.etag)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: DavException) {
+            if (e.code == HTTP_PRECONDITION_FAILED) syncCalendars(accountId)
+            return false
+        }
+        return cacheRewrittenEvent(accountId, row.collectionUrl, written.href, written.etag, patched).succeeded
+    }
+
+    private suspend fun maybeSendReplyMail(
+        accountId: String,
+        row: CalendarEventEntity,
+        master: ParsedCalendarEvent,
+        server: String,
+        dav: DavCredentials,
+        update: AttendeeStatusUpdate,
+    ) {
+        if (mailSender == null) return
+        val orgEmail = master.organizerEmail?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (orgEmail.lowercase() in selfEmailsFor(accountId)) return
+        if (serverAutoSchedules(row.collectionUrl, server, dav)) return
+        sendReplyMail(accountId, row, master, orgEmail, update)
+    }
+
+    private suspend fun maybeSendCancelNotice(
+        accountId: String,
+        row: CalendarEventEntity,
+        explicitGuests: List<Attendee>,
+        sendInvites: Boolean,
+        server: String,
+        dav: DavCredentials,
+    ) {
+        val master = masterEventOf(row)
+        val attendees = explicitGuests.ifEmpty { master?.attendees.orEmpty() }
+        if (attendees.isEmpty() && !sendInvites) return
+        val orgEmail = master?.organizerEmail ?: row.organizerEmail
+        val isSelfOrganizer = orgEmail == null || orgEmail.trim().lowercase() in selfEmailsFor(accountId)
+        if (!isSelfOrganizer || attendees.isEmpty()) return
+
+        val baseIcs = buildCancelBaseIcs(accountId, row, master, attendees) ?: return
+        val title = master?.summary?.takeIf { it.isNotBlank() }
+            ?: row.summary?.takeIf { it.isNotBlank() }
+            ?: "Event"
+        deliverItipIfNeeded(
+            accountId = accountId,
+            collectionUrl = row.collectionUrl,
+            server = server,
+            dav = dav,
+            delivery = ItipDelivery(
+                guests = attendees,
+                subject = "Cancelled: $title",
+                summaryText = "$title has been cancelled.",
+                ics = ICalendar.buildInviteCancel(baseIcs),
+                method = "CANCEL",
+            ),
+        )
+    }
+
+    private fun buildCancelBaseIcs(
+        accountId: String,
+        row: CalendarEventEntity,
+        master: ParsedCalendarEvent?,
+        attendees: List<Attendee>,
+    ): String? {
+        if (row.payloadFormat == CalendarEventEntity.FORMAT_ICALENDAR && row.raw.isNotBlank()) {
+            return row.raw
+        }
+        val parsed = master ?: return null
+        val (selfEmail, selfCn) = organizerIdentityFor(accountId)
+        return ICalendar.buildEvent(
+            uid = parsed.uid.ifBlank { row.uid },
+            summary = parsed.summary ?: row.summary ?: "Untitled event",
+            start = parsed.start,
+            end = parsed.end,
+            allDay = parsed.allDay,
+            zone = parsed.zone,
+            location = parsed.location,
+            description = parsed.description,
+            nowMillis = System.currentTimeMillis(),
+            rrule = parsed.rrule,
+            organizerEmail = parsed.organizerEmail ?: selfEmail,
+            organizerCn = parsed.organizerCn ?: selfCn,
+            attendees = attendees,
+        )
+    }
+
+    private data class AttendeeStatusUpdate(
+        val email: String,
+        val cn: String?,
+        val partstat: String,
+    )
+
+    private data class ItipDelivery(
+        val guests: List<Attendee>,
+        val subject: String,
+        val summaryText: String,
+        val ics: String,
+        val method: String,
+    )
+
+    private suspend fun sendReplyMail(
+        accountId: String,
+        row: CalendarEventEntity,
+        master: ParsedCalendarEvent,
+        organizerEmail: String,
+        update: AttendeeStatusUpdate,
+    ) {
+        val mailer = mailSender ?: return
+        val parsedForReply = if (row.payloadFormat == CalendarEventEntity.FORMAT_ICALENDAR) {
+            ICalendar.parse(row.raw)
+        } else {
+            null
+        } ?: ParsedEvent(
+            title = master.summary,
+            startMillis = master.start.atZone(master.zone).toInstant().toEpochMilli(),
+            endMillis = master.end?.atZone(master.zone)?.toInstant()?.toEpochMilli(),
+            allDay = master.allDay,
+            location = master.location,
+            organizer = master.organizerCn ?: organizerEmail,
+            attendeeCount = master.attendees.size,
+            recurs = master.rrule != null,
+            rrule = master.rrule,
+            description = master.description,
+            method = "REQUEST",
+            status = "CONFIRMED",
+            uid = master.uid.ifBlank { row.uid },
+            organizerEmail = organizerEmail,
+            organizerCn = master.organizerCn,
+            attendees = master.attendees,
+        )
+        val replyIcs = ICalendar.buildReply(
+            event = parsedForReply,
+            attendeeEmail = update.email,
+            attendeeCn = update.cn,
+            partstat = update.partstat,
+            nowMillis = System.currentTimeMillis(),
+        )
+        val title = master.summary?.takeIf { it.isNotBlank() } ?: "Event"
+        val who = update.cn?.takeIf { it.isNotBlank() } ?: update.email
+        val (subject, bodyText) = when (update.partstat) {
+            "ACCEPTED" -> "Accepted: $title" to "$who has accepted this invitation."
+            "DECLINED" -> "Declined: $title" to "$who has declined this invitation."
+            else -> "Tentative: $title" to "$who has tentatively accepted this invitation."
+        }
+        try {
+            mailer.send(accountId, listOf(organizerEmail), subject, bodyText, replyIcs, "REPLY")
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // Calendar update already succeeded; best-effort iTIP email.
+        }
+    }
+
+    private suspend fun deliverItipIfNeeded(
+        accountId: String,
+        collectionUrl: String,
+        server: String,
+        dav: DavCredentials,
+        delivery: ItipDelivery?,
+    ) {
+        val mailer = mailSender
+        if (delivery == null || mailer == null) return
+        val selfAddresses = selfEmailsFor(accountId)
+        val recipients = delivery.guests
+            .map { it.email.trim() }
+            .filter { it.isNotEmpty() && it.lowercase() !in selfAddresses }
+            .distinctBy { it.lowercase() }
+        if (recipients.isEmpty()) return
+        if (serverAutoSchedules(collectionUrl, server, dav)) return
+        try {
+            mailer.send(accountId, recipients, delivery.subject, delivery.summaryText, delivery.ics, delivery.method)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // Saving the event succeeded; mail queuing is best-effort.
+        }
+    }
+
+    private fun resolveEventOrganizer(
+        accountId: String,
+        organizerEmail: String?,
+        organizerCn: String?,
+        hasGuests: Boolean,
+    ): Pair<String?, String?> {
+        val (selfEmail, selfCn) = organizerIdentityFor(accountId)
+        val email = organizerEmail?.takeIf { it.isNotBlank() } ?: selfEmail.takeIf { hasGuests }
+        val cn = organizerCn?.takeIf { it.isNotBlank() }
+            ?: selfCn.takeIf { organizerEmail.isNullOrBlank() && hasGuests }
+        return email to cn
+    }
+
+    private fun newInviteDelivery(
+        title: String,
+        start: LocalDateTime,
+        allDay: Boolean,
+        location: String?,
+        ics: String,
+        guests: List<Attendee>,
+        sendInvites: Boolean,
+    ): ItipDelivery? {
+        if (guests.isEmpty() || !sendInvites) return null
+        return ItipDelivery(
+            guests = guests,
+            subject = "Invitation: $title",
+            summaryText = inviteSummaryText(title, start, allDay, location),
+            ics = ICalendar.buildInviteRequest(ics),
+            method = "REQUEST",
+        )
+    }
+
+    private suspend fun serverAutoSchedules(
+        collectionUrl: String,
+        server: String,
+        dav: DavCredentials,
+    ): Boolean {
+        val probeUrls = if (collectionUrl.startsWith("http://") || collectionUrl.startsWith("https://")) {
+            listOf(collectionUrl)
+        } else {
+            val cleanHost = server.removePrefix("https://").removePrefix("http://").trimEnd('/')
+            if (cleanHost.isBlank()) emptyList() else listOf("https://$cleanHost/dav/cal/", "https://$cleanHost/")
+        }
+        for (probeUrl in probeUrls) {
+            val supported = try {
+                client.autoScheduleSupported(probeUrl, dav)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                false
+            }
+            if (supported) return true
+        }
+        return false
+    }
+
+    private fun organizerIdentityFor(accountId: String): Pair<String?, String?> {
+        val primary = accountStore.identities(accountId).firstOrNull()
+        val email = primary?.email?.trim()?.takeIf { '@' in it }
+            ?: accountStore.account(accountId)?.username?.trim()?.takeIf { '@' in it }
+        val name = primary?.name?.trim()?.takeIf { it.isNotEmpty() }
+        return email to name
+    }
+
+    private fun selfEmailsFor(accountId: String): Set<String> {
+        val identities = accountStore.identities(accountId).map { it.email }
+        val username = listOfNotNull(accountStore.account(accountId)?.username)
+        return (identities + username)
+            .map { it.trim().lowercase() }
+            .filter { '@' in it }
+            .toSet()
+    }
+
+    private fun inviteSummaryText(
+        title: String,
+        start: LocalDateTime,
+        allDay: Boolean,
+        location: String?,
+    ): String = buildString {
+        append(title)
+        append('\n')
+        append(if (allDay) start.toLocalDate().toString() else start.toString().replace('T', ' '))
+        location?.takeIf { it.isNotBlank() }?.let {
+            append("\nLocation: ")
+            append(it)
+        }
     }
 
     /**
@@ -2424,6 +2909,7 @@ private const val RGB_DIGITS = 6
 
 /** Hrefs per DELETE. SQLite caps host parameters, and a large calendar can exceed it. */
 /** The server refused a write because the copy we based it on is out of date. */
+private const val HTTP_NOT_FOUND = 404
 private const val HTTP_PRECONDITION_FAILED = 412
 
 /** The server refused a file for its size alone. */

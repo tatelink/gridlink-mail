@@ -55,6 +55,7 @@ import app.gridlink.ui.theme.gridlinkColorsFor
 import app.gridlink.ui.theme.gridlinkModeAt
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The signed-in app: Gridlink's four tabs, over the account's real mail.
@@ -173,23 +174,26 @@ fun GridlinkHomeHost(
     // create; `accountName` is the human label and is frequently empty, which would leave the one
     // line a user checks when mail stops arriving blank.
     val address = account?.username.orEmpty()
+    val accountDisplay = account?.accountName?.trim()?.takeIf { it.isNotEmpty() } ?: address
+    val launchSyncFlag = remember { AtomicBoolean(false) }
 
     // 🔴 Null on one account, which is what hides the drawer's pair, and null is also the honest
     // answer before any account has an inbox id: a merged list over accounts the app cannot query
     // yet would advertise a combined count it has no way to reach. Same "answerable account" test
     // [GridlinkMailViewModel.inboxWindow] uses.
-    val unified = remember(accounts, unifiedActive, address) {
+    val unified = remember(accounts, unifiedActive, accountDisplay) {
         val usable = accounts.filter { it.inboxId != null }
-        if (usable.size < 2) null else GridlinkUnifiedInbox(
-            active = unifiedActive,
-            // Summed off the accounts themselves, which is where the per-account unread already
-            // lives. The folder tree beside this row belongs to ONE account and cannot answer it.
-            unread = usable.sumOf { it.unread },
-            // The address, matching the account row at the top of the same sheet, not `label()`:
-            // the drawer already states this account by address and the way back must name the
-            // same thing the header does.
-            accountLabel = address,
-        )
+        if (usable.size < 2) {
+            null
+        } else {
+            GridlinkUnifiedInbox(
+                active = unifiedActive,
+                // Summed off the accounts themselves, which is where the per-account unread already
+                // lives. The folder tree beside this row belongs to ONE account and cannot answer it.
+                unread = usable.sumOf { it.unread },
+                accountLabel = accountDisplay,
+            )
+        }
     }
 
     // 🔴 One attacher, and the sender is built AROUND it. It holds the staged file behind every
@@ -338,10 +342,10 @@ fun GridlinkHomeHost(
     // from a JMAP one must not keep the old protocol on the line.
     val protocol = account?.protocol?.name.orEmpty()
     val config = remember(
-        address, protocol, accounts.size, otherAccounts, menuCounts, unified, viewModel, davViewModel,
+        accountDisplay, protocol, accounts.size, otherAccounts, menuCounts, unified, viewModel, davViewModel,
     ) {
         GridlinkChromeConfig(
-            account = address,
+            account = accountDisplay,
             protocol = protocol,
             accountCount = accounts.size,
             // Live numbers, from the folder table (Drafts) and the scheduled-send table. A zero is
@@ -370,8 +374,11 @@ fun GridlinkHomeHost(
             // on, or who signs in with OAuth (no password, so no Basic auth for DAV), would
             // otherwise sit under a permanent amber chip telling them their mail was broken.
             sync = GridlinkSyncAction {
-                val mailSynced = viewModel.sync()
-                davViewModel.sync()
+                val userInitiated = !launchSyncFlag.getAndSet(false)
+                val mailSynced = viewModel.sync(userInitiated = userInitiated)
+                if (userInitiated || !viewModel.isManualDelivery(accountId)) {
+                    davViewModel.sync()
+                }
                 mailSynced
             },
             // 🔴 On [appScope], not a composition scope. The palette pill sits in the menu sheet,
@@ -465,13 +472,11 @@ fun GridlinkHomeHost(
         if (activity?.isChangingConfigurations != true) davViewModel.commitEventDelete()
     }
 
+    val manualAccount = remember(accountId, accounts) { viewModel.isManualDelivery(accountId) }
     GridlinkApp(
         initialModeOverride = appearance.palette.toModeOverride(),
         initialPreset = appearance.preset,
-        // 🔴 Starts SYNCING, not SYNCED. The launch sync below is already running by the time the
-        // chrome row draws, and opening on a green "Synced" chip that has not synced anything is
-        // the same lie as a fake timestamp, told a second earlier.
-        initialSync = GridlinkSyncState.SYNCING,
+        initialSync = if (manualAccount) GridlinkSyncState.SYNCED else GridlinkSyncState.SYNCING,
         config = config,
         // Never synced in this process. See the note on the class.
         initialLastSyncedAt = null,
@@ -479,9 +484,20 @@ fun GridlinkHomeHost(
         val chrome = LocalGridlinkChrome.current
         // One sync per account, at launch. Keyed on the account so switching fetches the new
         // mailbox, and NOT on anything that changes with a rotation, which would re-sync on every
-        // hinge movement. The chip and the timestamp are written by syncAllAccounts itself, so the
-        // pull gesture and this share one code path and cannot disagree about what happened.
-        LaunchedEffect(accountId) { chrome.syncAllAccounts() }
+        // hinge movement. Manual accounts skip automatic launch/switch sync while still syncing on
+        // explicit pull-to-refresh.
+        LaunchedEffect(accountId) {
+            if (viewModel.shouldAutoSync()) {
+                launchSyncFlag.set(true)
+                try {
+                    chrome.syncAllAccounts()
+                } finally {
+                    launchSyncFlag.set(false)
+                }
+            } else {
+                viewModel.markPrimedWithoutAutoSync()
+            }
+        }
         GridlinkRoot(
             modifier = modifier,
             mail = mail,
@@ -491,6 +507,7 @@ fun GridlinkHomeHost(
             onUndoDeleteExpired = viewModel::forgetDelete,
             onOpenMail = viewModel::open,
             onSearchQuery = viewModel::search,
+            onSearchOpenChange = viewModel::setSearchOpen,
             onToggleThread = viewModel::toggleThread,
             onFilter = viewModel::filter,
             onAllowImages = viewModel::setImagesAllowed,
@@ -541,6 +558,7 @@ fun GridlinkHomeHost(
             },
             onRemoveEventAttachment = davViewModel::removeAttachment,
             onDeleteEvent = davViewModel::deleteEvent,
+            onRespondToEventInvite = davViewModel::respondToEventInvite,
             undoEventDelete = davViewModel.undoableEventDelete.collectAsStateWithLifecycle().value,
             onUndoEventDelete = davViewModel::undoEventDelete,
             onUndoEventDeleteExpired = davViewModel::commitEventDelete,

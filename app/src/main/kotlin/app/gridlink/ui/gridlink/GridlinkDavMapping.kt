@@ -81,6 +81,40 @@ object GridlinkDavMapping {
      */
     data class SizeUnits(val bytes: String, val kilobytes: String, val megabytes: String)
 
+    private data class MappedParticipants(
+        val orgEmail: String?,
+        val orgName: String?,
+        val isSelfOrganizer: Boolean,
+        val selfStatus: GridlinkGuestStatus?,
+        val guests: List<GridlinkGuest>,
+    )
+
+    private fun mapParticipants(occurrence: CalendarOccurrence, ownEmails: Set<String>): MappedParticipants {
+        val normalizedOwnEmails = ownEmails.mapTo(HashSet()) { it.trim().lowercase() }
+        val orgEmail = occurrence.organizerEmail?.trim()?.takeIf { it.isNotEmpty() }
+        val orgName = occurrence.organizerCn?.trim()?.takeIf { it.isNotEmpty() }
+        val isSelfOrganizer = orgEmail == null ||
+            (normalizedOwnEmails.isNotEmpty() && orgEmail.lowercase() in normalizedOwnEmails)
+        val selfStatus = if (!isSelfOrganizer && orgEmail != null) {
+            occurrence.attendees
+                .firstOrNull { it.email.trim().lowercase() in normalizedOwnEmails }
+                ?.let { guestStatusOf(it.partstat) }
+                ?: GridlinkGuestStatus.WAITING
+        } else {
+            null
+        }
+        val guests = occurrence.attendees
+            .filterNot { orgEmail != null && it.email.equals(orgEmail, ignoreCase = true) }
+            .map { attendee ->
+                GridlinkGuest(
+                    email = attendee.email,
+                    name = attendee.cn?.trim()?.takeIf { it.isNotEmpty() },
+                    status = guestStatusOf(attendee.partstat),
+                )
+            }
+        return MappedParticipants(orgEmail, orgName, isSelfOrganizer, selfStatus, guests)
+    }
+
     /**
      * @param calendars the account's calendars. Only with more than one does an event take its
      *   calendar's colour; a single-calendar account keeps the organiser colours it always had.
@@ -91,62 +125,59 @@ object GridlinkDavMapping {
         ownDomain: String,
         calendars: List<GridlinkCalendarInfo> = emptyList(),
         text: EventText,
-    ): GridlinkEvent = GridlinkEvent(
-        id = PREFIX + occurrence.uid + "@" + occurrence.date + (occurrence.start?.let { "T$it" } ?: ""),
-        title = occurrence.summary?.takeIf { it.isNotBlank() } ?: text.untitled,
-        date = occurrence.date,
-        start = occurrence.start,
-        end = occurrence.end,
-        location = occurrence.location?.takeIf { it.isNotBlank() },
-        domain = occurrence.organizerEmail
-            ?.substringAfter('@', "")
-            ?.takeIf { it.isNotBlank() }
-            ?: ownDomain,
-        notes = occurrence.description?.takeIf { it.isNotBlank() },
-        // Straight from what the server said, never sniffed off the text. See [GridlinkEvent.notesAreHtml].
-        notesAreHtml = occurrence.descriptionIsHtml,
-        attachments = occurrence.attachments.map {
-            GridlinkAttachment(
-                name = it.displayName,
-                size = it.size?.let { size -> byteLabel(size, text.sizes) }.orEmpty(),
-                // 🔴 The ticket the tap comes back with, prefixed like every other id here so
-                // nothing downstream can mistake it for one of the mail chips', whose id is an
-                // index into an open message's parts and would open the wrong file entirely.
-                //
-                // 🔴 The managed id rides IN the ticket rather than being recovered from the href
-                // later. `CalendarAttachment.managedId` has two sources (an iCalendar `MANAGED-ID`
-                // parameter, and our own URL convention for when JMAP threw that parameter away),
-                // and only the first is authoritative. A remove path that re-derived it from the
-                // URL would work on this server and quietly refuse on any other one that names its
-                // files differently, which is the failure that looks like a broken button.
-                id = PREFIX + it.managedId?.let { mid -> MID_MARK + mid + MID_END }.orEmpty() +
-                    (it.blobId?.let { blob -> BLOB_MARK + blob } ?: it.href),
-                // The server manages this file, so the server can be asked to take it back. See
-                // [GridlinkAttachment.removable].
-                removable = it.managedId != null,
-            )
-        },
-        category = occurrence.category?.takeIf { it.isNotBlank() },
-        reminders = occurrence.reminders.distinct().sorted(),
-        // The edit ticket, prefixed like every id so nothing downstream can mistake it for a
-        // fixture's. Empty (no Edit button) exactly when the occurrence has no file behind it,
-        // which in practice is a row whose raw no longer reads.
-        //
-        // 🔴 The file alone is not enough for a repeating event: one file holds the rule and every
-        // day it generates, so WHICH day was on screen has to travel with it or "this event" has
-        // nothing to land on. It rides in the ticket rather than as a field on [GridlinkEvent]
-        // because it means nothing to the screens; see [GridlinkEvent.handle] and [eventEdit].
-        handle = occurrence.editHref
-            ?.let { PREFIX + it + (occurrence.recurrenceDay?.let { day -> "$DAY_MARK$day" } ?: "") }
-            .orEmpty(),
-        repeating = occurrence.repeating,
-        rrule = occurrence.rrule,
-        seriesStart = occurrence.seriesStart,
-        calendarId = occurrence.calendarUrl,
-        calendarTint = calendars.takeIf { it.size > 1 }
-            ?.firstOrNull { it.id == occurrence.calendarUrl }
-            ?.tint,
-    )
+        ownEmails: Set<String> = emptySet(),
+    ): GridlinkEvent {
+        val people = mapParticipants(occurrence, ownEmails)
+        return GridlinkEvent(
+            id = PREFIX + occurrence.uid + "@" + occurrence.date + (occurrence.start?.let { "T$it" } ?: ""),
+            title = occurrence.summary?.takeIf { it.isNotBlank() } ?: text.untitled,
+            date = occurrence.date,
+            start = occurrence.start,
+            end = occurrence.end,
+            location = occurrence.location?.takeIf { it.isNotBlank() },
+            domain = people.orgEmail
+                ?.substringAfter('@', "")
+                ?.takeIf { it.isNotBlank() }
+                ?: ownDomain,
+            notes = occurrence.description?.takeIf { it.isNotBlank() },
+            // Straight from what the server said, never sniffed off the text. See [GridlinkEvent.notesAreHtml].
+            notesAreHtml = occurrence.descriptionIsHtml,
+            attachments = occurrence.attachments.map {
+                GridlinkAttachment(
+                    name = it.displayName,
+                    size = it.size?.let { size -> byteLabel(size, text.sizes) }.orEmpty(),
+                    id = PREFIX + it.managedId?.let { mid -> MID_MARK + mid + MID_END }.orEmpty() +
+                        (it.blobId?.let { blob -> BLOB_MARK + blob } ?: it.href),
+                    removable = it.managedId != null,
+                )
+            },
+            category = occurrence.category?.takeIf { it.isNotBlank() },
+            reminders = occurrence.reminders.distinct().sorted(),
+            handle = occurrence.editHref
+                ?.let { PREFIX + it + (occurrence.recurrenceDay?.let { day -> "$DAY_MARK$day" } ?: "") }
+                .orEmpty(),
+            repeating = occurrence.repeating,
+            rrule = occurrence.rrule,
+            seriesStart = occurrence.seriesStart,
+            calendarId = occurrence.calendarUrl,
+            calendarTint = calendars.takeIf { it.size > 1 }
+                ?.firstOrNull { it.id == occurrence.calendarUrl }
+                ?.tint,
+            guests = people.guests,
+            organizerEmail = people.orgEmail,
+            organizerName = people.orgName,
+            isSelfOrganizer = people.isSelfOrganizer,
+            selfGuestStatus = people.selfStatus,
+        )
+    }
+
+    private fun guestStatusOf(partstat: String?): GridlinkGuestStatus =
+        when (partstat?.trim()?.uppercase()) {
+            "ACCEPTED" -> GridlinkGuestStatus.GOING
+            "TENTATIVE" -> GridlinkGuestStatus.MAYBE
+            "DECLINED" -> GridlinkGuestStatus.DECLINED
+            else -> GridlinkGuestStatus.WAITING
+        }
 
     /** Separates the file from the occurrence inside a calendar handle. See [event]. */
     private const val DAY_MARK = "|@"

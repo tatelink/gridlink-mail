@@ -109,6 +109,8 @@ data class JmapCalendarEvent(
     val participants: Map<String, JmapCalendarParticipant> = emptyMap(),
     /** Attachments and related URLs (RFC 8984 §4.2.7). */
     val links: Map<String, JmapCalendarLink> = emptyMap(),
+    /** Organiser URI in RFC 8984bis / jscalendarbis (e.g. `mailto:organiser@example.com`, used by Stalwart). */
+    val organizerCalendarAddress: String? = null,
     /** How to reply to an invitation, e.g. `{"imip": "mailto:organiser@example.com"}`. */
     val replyTo: Map<String, String> = emptyMap(),
     /** Free-form tags as `{ tag: true }`; JSCalendar's answer to iCalendar's `CATEGORIES`. */
@@ -123,9 +125,10 @@ data class JmapCalendarEvent(
     /** True when [description] is HTML rather than plain text. */
     fun descriptionIsHtml(): Boolean = descriptionContentType?.startsWith("text/html") == true
 
-    /** The organiser's address, taken from [replyTo]'s iMIP entry; null when there is none. */
+    /** The organiser's address, taken from [organizerCalendarAddress] (RFC 8984bis) or [replyTo]'s iMIP entry. */
     fun organizerEmail(): String? =
-        replyTo["imip"]?.removePrefix("mailto:")?.trim()?.takeIf { it.isNotEmpty() }
+        organizerCalendarAddress?.replaceFirst(MAILTO_PREFIX, "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: replyTo["imip"]?.replaceFirst(MAILTO_PREFIX, "")?.trim()?.takeIf { it.isNotEmpty() }
 
     /** The first named location, which is what a one-line summary shows; null when there is none. */
     fun locationName(): String? =
@@ -255,6 +258,8 @@ data class JmapCalendarLink(
 /** A person invited to an event (RFC 8984 §4.4.6). */
 @Serializable
 data class JmapCalendarParticipant(
+    /** Participant URI in RFC 8984bis / jscalendarbis (e.g. `mailto:guest@example.com`, used by Stalwart). */
+    val calendarAddress: String? = null,
     /** A `mailto:` URI in practice; the raw value is kept so a non-mail participant is not mangled. */
     val sendTo: Map<String, String> = emptyMap(),
     val name: String? = null,
@@ -263,17 +268,20 @@ data class JmapCalendarParticipant(
     val participationStatus: String? = null,
     /** Whether the organiser asked this participant to RSVP. */
     val expectReply: Boolean = false,
-    /** `{ "owner": true }`, `attendee`, `optional`, `informational` or `chair`. */
+    /** `{ "owner": true }`, `attendee`, `required`, `optional`, `informational` or `chair`. */
     val roles: Map<String, Boolean> = emptyMap(),
 ) {
-    /** The participant's address: the explicit field, else the iMIP `sendTo` entry. */
+    /** The participant's address: explicit [email], RFC 8984bis [calendarAddress], else iMIP [sendTo]. */
     fun address(): String? =
         email?.trim()?.takeIf { it.isNotEmpty() }
-            ?: sendTo["imip"]?.removePrefix("mailto:")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: calendarAddress?.replaceFirst(MAILTO_PREFIX, "")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: sendTo["imip"]?.replaceFirst(MAILTO_PREFIX, "")?.trim()?.takeIf { it.isNotEmpty() }
 
     /** True when this participant is the organiser. */
     fun isOrganizer(): Boolean = roles["owner"] == true
 }
+
+private val MAILTO_PREFIX = Regex("(?i)^mailto:")
 
 /**
  * One page of a `CalendarEvent/query`: the ids, and the state to resume from.

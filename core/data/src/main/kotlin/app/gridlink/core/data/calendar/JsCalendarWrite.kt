@@ -52,6 +52,9 @@ object JsCalendarWrite {
         category: String? = null,
         reminders: List<Int> = emptyList(),
         rrule: String? = null,
+        organizerEmail: String? = null,
+        organizerCn: String? = null,
+        attendees: List<Attendee> = emptyList(),
     ): JsonObject = buildJsonObject {
         put("@type", "Event")
         put("uid", uid)
@@ -71,6 +74,14 @@ object JsCalendarWrite {
         category?.takeIf { it.isNotBlank() }?.let { put("keywords", keywords(it)) }
         if (reminders.isNotEmpty()) put("alerts", alerts(reminders))
         rrule?.let { toRecurrenceRule(it) }?.let { put("recurrenceRule", it) }
+        val cleanOrg = organizerEmail?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanOrg != null) {
+            put("organizerCalendarAddress", "mailto:$cleanOrg")
+            putJsonObject("replyTo") { put("imip", "mailto:$cleanOrg") }
+        }
+        if (cleanOrg != null || attendees.isNotEmpty()) {
+            put("participants", participants(cleanOrg, organizerCn, attendees))
+        }
     }
 
     /**
@@ -86,7 +97,7 @@ object JsCalendarWrite {
      * A cleared field is [JsonNull], which is how a patch says "remove this property"; omitting it
      * would mean "leave it alone" and the user's deletion would not stick.
      */
-    @Suppress("LongParameterList", "CyclomaticComplexMethod")
+    @Suppress("LongParameterList", "CyclomaticComplexMethod", "LongMethod")
     fun patch(
         touched: Set<EventField>,
         title: String,
@@ -101,6 +112,10 @@ object JsCalendarWrite {
         instance: LocalDateTime? = null,
         /** The new RRULE text when [EventField.RECURRENCE] is touched; null or blank ends the rule. */
         rrule: String? = null,
+        organizerEmail: String? = null,
+        organizerCn: String? = null,
+        attendees: List<Attendee> = emptyList(),
+        existingRaw: String? = null,
     ): Map<String, JsonElement> {
         val prefix = instance?.let { "$OVERRIDES${pointerEscape(it.stamp())}/" }.orEmpty()
         val patch = LinkedHashMap<String, JsonElement>()
@@ -135,7 +150,144 @@ object JsCalendarWrite {
             // 2026-12-16), which failed every edit of a repeat rule over JMAP.
             set("recurrenceRule", rule ?: JsonNull)
         }
+        val existingEvent = existingRaw?.let(JsCalendar::decode)
+        if (EventField.TIME in touched && existingEvent != null && instance == null) {
+            set("sequence", JsonPrimitive(existingEvent.sequence + 1))
+        }
+        val existingGuests = existingEvent?.let { JsCalendar.parse(it, zone).firstOrNull()?.attendees }.orEmpty()
+        val rewriteAttendees = EventField.ATTENDEES in touched ||
+            attendees.isNotEmpty() ||
+            (EventField.TIME in touched && existingGuests.isNotEmpty())
+        if (rewriteAttendees) {
+            applyAttendeesPatch(
+                set = ::set,
+                touched = touched,
+                instance = instance,
+                organizerEmail = organizerEmail,
+                organizerCn = organizerCn,
+                attendees = attendees,
+                existingEvent = existingEvent,
+                existingGuests = existingGuests,
+            )
+        }
         return patch
+    }
+
+    @Suppress("LongParameterList")
+    private fun applyAttendeesPatch(
+        set: (String, JsonElement) -> Unit,
+        touched: Set<EventField>,
+        instance: LocalDateTime?,
+        organizerEmail: String?,
+        organizerCn: String?,
+        attendees: List<Attendee>,
+        existingEvent: app.gridlink.core.jmap.model.JmapCalendarEvent?,
+        existingGuests: List<Attendee>,
+    ) {
+        val targetAttendees = if (EventField.ATTENDEES in touched || attendees.isNotEmpty()) {
+            attendees
+        } else {
+            existingGuests
+        }
+        if (targetAttendees.isEmpty()) {
+            set("participants", JsonNull)
+            if (instance == null) {
+                set("replyTo", JsonNull)
+                set("organizerCalendarAddress", JsonNull)
+            }
+            return
+        }
+        val resolved = resolvePatchedGuests(targetAttendees, existingGuests, resetStatus = EventField.TIME in touched)
+        val (orgMail, orgName) = resolveOrganizerForPatch(existingEvent, organizerEmail, organizerCn)
+        if (instance == null && orgMail != null) {
+            setOrganizerPointersIfMissing(set, existingEvent, orgMail)
+        }
+        set("participants", participants(orgMail, orgName, resolved))
+    }
+
+    private fun resolvePatchedGuests(
+        targetAttendees: List<Attendee>,
+        existingGuests: List<Attendee>,
+        resetStatus: Boolean,
+    ): List<Attendee> {
+        val priorByEmail = existingGuests.associateBy { it.email.lowercase() }
+        return targetAttendees.map { guest ->
+            val prior = priorByEmail[guest.email.lowercase()]
+            val status = when {
+                resetStatus -> "NEEDS-ACTION"
+                prior != null -> prior.partstat
+                else -> guest.partstat
+            }
+            guest.copy(
+                cn = guest.cn?.takeIf { it.isNotBlank() } ?: prior?.cn,
+                partstat = status,
+                role = prior?.role ?: guest.role,
+            )
+        }
+    }
+
+    private fun resolveOrganizerForPatch(
+        existingEvent: app.gridlink.core.jmap.model.JmapCalendarEvent?,
+        organizerEmail: String?,
+        organizerCn: String?,
+    ): Pair<String?, String?> {
+        val existingOwner = existingEvent?.participants?.values?.firstOrNull {
+            it.roles["owner"] == true || it.roles["chair"] == true
+        }
+        val orgMail = existingEvent?.organizerEmail()
+            ?: existingOwner?.address()
+            ?: organizerEmail?.trim()?.takeIf { it.isNotEmpty() }
+        return orgMail to (existingOwner?.name ?: organizerCn)
+    }
+
+    private fun setOrganizerPointersIfMissing(
+        set: (String, JsonElement) -> Unit,
+        existingEvent: app.gridlink.core.jmap.model.JmapCalendarEvent?,
+        orgMail: String,
+    ) {
+        if (existingEvent?.replyTo?.get("imip") == null) {
+            set("replyTo", buildJsonObject { put("imip", "mailto:$orgMail") })
+        }
+        if (existingEvent?.organizerCalendarAddress == null) {
+            set("organizerCalendarAddress", JsonPrimitive("mailto:$orgMail"))
+        }
+    }
+
+    /**
+     * Build a JSON pointer patch updating one participant's `participationStatus` on a stored
+     * JSCalendar payload (or adding them to `participants` when missing).
+     */
+    fun patchParticipantStatus(
+        raw: String,
+        attendeeEmail: String,
+        attendeeCn: String?,
+        partstat: String,
+    ): Map<String, JsonElement>? {
+        val cleanEmail = attendeeEmail.trim().takeIf { it.isNotEmpty() } ?: return null
+        val event = JsCalendar.decode(raw) ?: return null
+        val jsStatus = toJsPartstat(partstat)
+        val match = event.participants.entries.firstOrNull { (_, p) ->
+            p.address()?.equals(cleanEmail, ignoreCase = true) == true
+        }
+        if (match != null) {
+            val escapedKey = pointerEscape(match.key)
+            return buildMap {
+                put("participants/$escapedKey/participationStatus", JsonPrimitive(jsStatus))
+                if (match.value.name.isNullOrBlank() && !attendeeCn.isNullOrBlank()) {
+                    put("participants/$escapedKey/name", JsonPrimitive(attendeeCn.trim()))
+                }
+            }
+        }
+        val added = participantObject(
+            Attendee(email = cleanEmail, cn = attendeeCn, partstat = partstat),
+        )
+        return if (event.participants.isEmpty()) {
+            mapOf("participants" to buildJsonObject { put("p1", added) })
+        } else {
+            var idx = event.participants.size + 1
+            while ("p$idx" in event.participants) idx++
+            mapOf("participants/p$idx" to added)
+        }
     }
 
     /**
@@ -317,6 +469,62 @@ object JsCalendarWrite {
 
     private val WEEKDAYS = setOf("su", "mo", "tu", "we", "th", "fr", "sa")
     private const val LOCATION_ID = "1"
+
+    private fun participants(
+        organizerEmail: String?,
+        organizerCn: String?,
+        attendees: List<Attendee>,
+    ): JsonObject = buildJsonObject {
+        val cleanOrg = organizerEmail?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanOrg != null) {
+            putJsonObject("org") {
+                put("@type", "Participant")
+                organizerCn?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
+                put("email", cleanOrg)
+                put("calendarAddress", "mailto:$cleanOrg")
+                putJsonObject("sendTo") { put("imip", "mailto:$cleanOrg") }
+                put("participationStatus", "accepted")
+                putJsonObject("roles") { put("owner", true) }
+            }
+        }
+        val cleanGuests = attendees
+            .filter { it.email.isNotBlank() && !it.email.equals(cleanOrg, ignoreCase = true) }
+            .distinctBy { it.email.trim().lowercase() }
+        cleanGuests.forEachIndexed { index, guest ->
+            put("p${index + 1}", participantObject(guest))
+        }
+    }
+
+    private fun participantObject(guest: Attendee): JsonObject = buildJsonObject {
+        val mail = guest.email.trim()
+        put("@type", "Participant")
+        guest.cn?.trim()?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+        put("email", mail)
+        put("calendarAddress", "mailto:$mail")
+        putJsonObject("sendTo") { put("imip", "mailto:$mail") }
+        put("participationStatus", toJsPartstat(guest.partstat))
+        put("expectReply", true)
+        putJsonObject("roles") {
+            val primary = toJsRole(guest.role)
+            put(primary, true)
+            if (primary == "attendee") put("required", true)
+        }
+    }
+
+    private fun toJsPartstat(partstat: String): String = when (partstat.trim().uppercase()) {
+        "ACCEPTED" -> "accepted"
+        "TENTATIVE" -> "tentative"
+        "DECLINED" -> "declined"
+        "DELEGATED" -> "delegated"
+        else -> "needs-action"
+    }
+
+    private fun toJsRole(role: String): String = when (role.trim().uppercase()) {
+        "CHAIR" -> "chair"
+        "OPT-PARTICIPANT" -> "optional"
+        "NON-PARTICIPANT" -> "informational"
+        else -> "attendee"
+    }
 
     /** RFC 5545's UNTIL: a date, and optionally a time that defaults to midnight when absent. */
     private val ICAL_UNTIL: DateTimeFormatter = DateTimeFormatterBuilder()

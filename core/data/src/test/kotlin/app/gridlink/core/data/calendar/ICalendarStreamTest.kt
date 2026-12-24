@@ -457,4 +457,43 @@ class ICalendarStreamTest {
         // No DTSTART means nowhere to put it.
         assertTrue(ICalendarStream.parse(wrap("BEGIN:VEVENT\nUID:x\nEND:VEVENT"), eastern).isEmpty())
     }
+
+    @Test
+    fun `a 1970 DTEND-less birthday VEVENT defaults to one day and expands across the 2026-2027 window`() {
+        val birthday = ICalendarStream.parse(
+            wrap(
+                """
+                BEGIN:VEVENT
+                UID:ox-birthday-1970@mailbox.org
+                SUMMARY:Clara (1970)
+                DTSTART;VALUE=DATE:19700412
+                RRULE:FREQ=YEARLY
+                END:VEVENT
+                """.trimIndent(),
+            ),
+            eastern,
+        ).single()
+
+        assertTrue(birthday.allDay)
+        assertEquals(LocalDate.parse("1970-04-12"), birthday.start.toLocalDate())
+        // RFC 5545 §3.6.1: a VALUE=DATE VEVENT without DTEND or DURATION lasts 1 day.
+        assertEquals(LocalDate.parse("1970-04-13"), birthday.end?.toLocalDate())
+        assertEquals(java.time.Duration.ofDays(1), birthday.duration)
+
+        // The app's -400d..+800d calendar window anchored around late 2026.
+        val anchor = LocalDate.parse("2026-12-24")
+        val window = anchor.minusDays(WINDOW_BACK_DAYS)..anchor.plusDays(WINDOW_FORWARD_DAYS)
+        val occurrences = ICalendarStream.occurrences(listOf(birthday), window, eastern)
+
+        assertEquals(
+            listOf("2026-04-12", "2027-04-12", "2028-04-12").map(LocalDate::parse),
+            occurrences.map { it.date },
+        )
+        assertTrue(occurrences.all { it.start == null && it.end == null && it.repeating })
+    }
+
+    private companion object {
+        const val WINDOW_BACK_DAYS = 400L
+        const val WINDOW_FORWARD_DAYS = 800L
+    }
 }

@@ -62,6 +62,8 @@ data class ParsedCalendarEvent(
      * the app name, colour and hide calendars one by one instead of merging them all.
      */
     val calendarUrl: String? = null,
+    val organizerCn: String? = null,
+    val attendees: List<Attendee> = emptyList(),
 ) {
     /** How long the event runs, or null when it had no DTEND and no DURATION. */
     val duration: Duration?
@@ -124,6 +126,8 @@ data class CalendarOccurrence(
     val seriesStart: LocalDate? = null,
     /** See [ParsedCalendarEvent.calendarUrl]. */
     val calendarUrl: String? = null,
+    val organizerCn: String? = null,
+    val attendees: List<Attendee> = emptyList(),
 )
 
 /**
@@ -317,6 +321,8 @@ object ICalendarStream {
         rrule = event.rrule.takeIf { event.recurrenceId == null },
         seriesStart = firstDay.takeIf { event.rrule != null && event.recurrenceId == null },
         calendarUrl = event.calendarUrl,
+        organizerCn = event.organizerCn,
+        attendees = event.attendees,
     )
 
     // ---- Building one event -------------------------------------------------------------------
@@ -336,7 +342,9 @@ object ICalendarStream {
         val endLine = first("DTEND")
         val end = when {
             endLine != null -> parseDateTime(endLine, resolveZone(endLine.param("TZID"), zones, zone))?.value
+            // RFC 5545 §3.6.1: a VALUE=DATE VEVENT without DTEND or DURATION lasts 1 day.
             else -> first("DURATION")?.let { duration(it.value) }?.let { start.value.plus(it) }
+                ?: if (start.dateOnly) start.value.plusDays(1) else null
         }
 
         // A CalDAV resource is identified by its href, so a card without a UID is still usable; the
@@ -353,6 +361,8 @@ object ICalendarStream {
         val html = first("X-ALT-DESC")
             ?.takeIf { it.param("FMTTYPE")?.startsWith("text/html", ignoreCase = true) == true }
             ?.let { text(it.value) }
+
+        val (organizerEmail, organizerCn) = parseOrganizer(first("ORGANIZER"))
 
         return ParsedCalendarEvent(
             uid = uid,
@@ -372,8 +382,9 @@ object ICalendarStream {
             recurrenceId = first("RECURRENCE-ID")
                 ?.let { parseDateTime(it, resolveZone(it.param("TZID"), zones, zone)) }
                 ?.value?.toLocalDate(),
-            organizerEmail = first("ORGANIZER")?.value?.trim()
-                ?.replaceFirst(Regex("(?i)^mailto:"), "")?.trim()?.takeIf { it.isNotEmpty() },
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            attendees = parseAttendees(lines),
             description = html ?: text(first("DESCRIPTION")?.value),
             descriptionIsHtml = html != null,
             // Event-level only: the depth filter in [parse] means a VALARM's own ATTACH (the sound
@@ -568,4 +579,27 @@ object ICalendarStream {
 
     private fun text(value: String?): String? =
         value?.let(ContentLines::unescapeText)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun parseOrganizer(line: ContentLine?): Pair<String?, String?> {
+        if (line == null) return null to null
+        val email = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim().takeIf { it.isNotEmpty() }
+        val cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() }
+        return email to cn
+    }
+
+    private fun parseAttendees(lines: List<ContentLine>): List<Attendee> =
+        lines.filter { it.name == "ATTENDEE" }.mapNotNull { line ->
+            val mail = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim()
+            if (mail.isEmpty()) {
+                null
+            } else {
+                Attendee(
+                    email = mail,
+                    cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
+                    raw = line.raw,
+                    partstat = ICalendarInvites.partstatOf(line),
+                    role = ICalendarInvites.roleOf(line),
+                )
+            }
+        }
 }

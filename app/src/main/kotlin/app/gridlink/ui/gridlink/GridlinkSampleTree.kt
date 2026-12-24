@@ -553,6 +553,18 @@ data class GridlinkEvent(
      * organiser-domain colour, which is what a single-calendar account has always seen.
      */
     val calendarTint: GridlinkCalendarTint? = null,
+    /** Invited guests on this event, excluding the organiser. */
+    val guests: List<GridlinkGuest> = emptyList(),
+    /** Organiser e-mail address when the event carries an ORGANIZER, or null for a plain entry. */
+    val organizerEmail: String? = null,
+    /** Organiser display name (CN) when known. */
+    val organizerName: String? = null,
+    /** True when the signed-in account created/organises this event (or when there is no ORGANIZER). */
+    val isSelfOrganizer: Boolean = true,
+    /** The signed-in account's own RSVP status when invited by someone else, or null when organiser. */
+    val selfGuestStatus: GridlinkGuestStatus? = null,
+    /** Whether saving/updating an event with guests should email iTIP invitations automatically. */
+    val sendInvites: Boolean = true,
 ) {
     val allDay: Boolean get() = start == null
 }

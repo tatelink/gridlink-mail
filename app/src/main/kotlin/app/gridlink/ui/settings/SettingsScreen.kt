@@ -1034,12 +1034,14 @@ private fun accountDeliveryLabel(context: Context, delivery: AccountDelivery): S
     AccountDelivery.INSTANT -> context.getString(R.string.settings_account_delivery_instant)
     AccountDelivery.PERIODIC -> context.getString(R.string.settings_account_delivery_periodic)
     AccountDelivery.ON_OPEN -> context.getString(R.string.settings_account_delivery_on_open)
+    AccountDelivery.MANUAL -> context.getString(R.string.settings_account_delivery_manual)
 }
 
 private fun accountDeliveryDesc(context: Context, delivery: AccountDelivery): String = when (delivery) {
     AccountDelivery.INSTANT -> context.getString(R.string.settings_account_delivery_instant_desc)
     AccountDelivery.PERIODIC -> context.getString(R.string.settings_account_delivery_periodic_desc)
     AccountDelivery.ON_OPEN -> context.getString(R.string.settings_account_delivery_on_open_desc)
+    AccountDelivery.MANUAL -> context.getString(R.string.settings_account_delivery_manual_desc)
 }
 
 private fun notifContentDesc(context: Context, content: NotificationContent): String = when (content) {
@@ -1991,6 +1993,8 @@ private fun AccountDetailScreen(
     // it, so saving on the way out writes exactly what the button would have written.
     fun saveAccountEdits() {
         val fields = accountSaveFields(identities, account.serverIdentities, defaultIdentityId)
+        // Reflect any pasted-HTML signature split immediately in the live editor rows too.
+        identities = identities.map { it.withSplitSignature() }
         if (isImap) {
             viewModel.save(
                 accountId, accountName, server, username, password,
@@ -2163,9 +2167,10 @@ private fun AccountDetailScreen(
                 // Grey it and point to the setting that would actually start watching it, instead of
                 // pretending it works. Re-read each recomposition (no remember) so a change settles.
                 val notificationsInert = !viewModel.isWatched(accountId)
+                val isManual = delivery == AccountDelivery.MANUAL
                 // How this account gets mail (support 12-17-2026), FIRST in the section so a reader on
-                // "only when I open" meets the cause before the greyed switch (Gemini review #2). A
-                // linked sub-account rides its login's connection and follows the login's choice
+                // "only when I open" or "manual" meets the cause before the greyed switch. A linked
+                // sub-account rides its login's connection and follows the login's choice
                 // (AccountStore.deliveryFor), so it has no row of its own, only a line saying so.
                 // Before anyone has chosen per account, a sub-account still runs on the 2.1.11 rule
                 // (only the account in use, unless Push for all was on), so "follows its login"
@@ -2184,7 +2189,12 @@ private fun AccountDetailScreen(
                     SettingChoiceRow(
                         title = stringResource(R.string.settings_account_delivery_title),
                         dialogTitle = stringResource(R.string.settings_account_delivery_dialog_title, account.label()),
-                        options = listOf(AccountDelivery.INSTANT, AccountDelivery.PERIODIC, AccountDelivery.ON_OPEN),
+                        options = listOf(
+                            AccountDelivery.INSTANT,
+                            AccountDelivery.PERIODIC,
+                            AccountDelivery.ON_OPEN,
+                            AccountDelivery.MANUAL,
+                        ),
                         selected = delivery,
                         optionLabel = { accountDeliveryLabel(context, it) },
                         optionSubtitle = { accountDeliveryDesc(context, it) },
@@ -2195,7 +2205,7 @@ private fun AccountDetailScreen(
                     )
                 }
                 // Read-only delivery status (issue #17) — transparency, never a control.
-                if (notificationsEnabled && !notificationsInert) {
+                if ((notificationsEnabled && !notificationsInert) || isManual) {
                     val appContext = LocalContext.current
                     // statusFor is a plain snapshot, but re-enabling notifications re-arms push
                     // asynchronously (service start/stop, UnifiedPush bring-up): a one-shot read
@@ -2203,10 +2213,10 @@ private fun AccountDetailScreen(
                     // claimed "checked every 30 minutes" for a push account until the screen was
                     // rebuilt (#53). Keep re-reading while the line is visible so it settles on
                     // the effective delivery.
-                    var status by remember(accountId) {
+                    var status by remember(accountId, delivery) {
                         mutableStateOf(PushController.statusFor(appContext, accountId))
                     }
-                    LaunchedEffect(accountId, notificationsEnabled) {
+                    LaunchedEffect(accountId, notificationsEnabled, delivery) {
                         while (true) {
                             status = PushController.statusFor(appContext, accountId)
                             delay(500)
@@ -2219,6 +2229,7 @@ private fun AccountDetailScreen(
                         PushStatus.Connecting -> stringResource(R.string.settings_push_status_connecting)
                         PushStatus.Periodic -> stringResource(R.string.settings_push_status_periodic)
                         PushStatus.NotWatched -> stringResource(R.string.settings_push_status_not_watched)
+                        PushStatus.Manual -> stringResource(R.string.settings_account_delivery_status_manual)
                     }
                     Text(
                         statusText,
@@ -2230,22 +2241,21 @@ private fun AccountDetailScreen(
                 SettingSwitch(
                     title = stringResource(R.string.settings_account_notifications_title),
                     subtitle = stringResource(R.string.settings_account_notifications_subtitle),
-                    checked = notificationsEnabled,
+                    checked = notificationsEnabled && !isManual,
                     onCheckedChange = {
                         notificationsEnabled = it
                         viewModel.setNotificationsEnabled(accountId, it)
                     },
-                    enabled = !notificationsInert,
+                    enabled = !notificationsInert && !isManual,
                 )
-                if (notificationsInert) {
+                if (notificationsInert || isManual) {
                     Text(
                         stringResource(
-                            if (account.isLinked && !followsLogin) {
-                                R.string.settings_account_linked_legacy_note
-                            } else if (account.isLinked) {
-                                R.string.settings_account_linked_unwatched_note
-                            } else {
-                                R.string.settings_account_notifications_unwatched_note
+                            when {
+                                isManual -> R.string.settings_account_notifications_manual_note
+                                account.isLinked && !followsLogin -> R.string.settings_account_linked_legacy_note
+                                account.isLinked -> R.string.settings_account_linked_unwatched_note
+                                else -> R.string.settings_account_notifications_unwatched_note
                             },
                         ),
                         style = MaterialTheme.typography.bodySmall,

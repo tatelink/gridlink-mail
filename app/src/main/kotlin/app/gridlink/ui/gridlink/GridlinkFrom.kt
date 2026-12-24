@@ -45,6 +45,8 @@ data class GridlinkFromIdentity(
     val email: String,
     /** What the composer appends when this identity is chosen. Blank for none. */
     val signature: String = "",
+    /** Rich HTML signature rendered below the body and sent in the HTML alternative. Blank for plain only. */
+    val signatureHtml: String = "",
 )
 
 /**
@@ -60,6 +62,8 @@ data class GridlinkFromAccount(
     val label: String,
     val identities: List<GridlinkFromIdentity>,
     val defaultEmail: String,
+    /** The default identity's rich HTML signature, when it has one. */
+    val signatureHtml: String = "",
 )
 
 /** A resolved choice: the account and the exact identity on it. */

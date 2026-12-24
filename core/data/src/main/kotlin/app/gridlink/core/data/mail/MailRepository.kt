@@ -440,6 +440,9 @@ internal suspend fun <T> stageOrRollback(rollback: suspend () -> Unit, stage: su
 /** Max full-text search matches returned to the UI. */
 private const val LOCAL_SEARCH_LIMIT = 100
 
+/** Extra SQL window headroom before post-verifying `recipientsJson` matches in Kotlin. */
+private const val RECIPIENT_FILTER_HEADROOM = 4
+
 // Header crawl: tiny responses, so use the max page (maxObjectsInGet=500) and a high backstop —
 // headers are ~200 B in FTS, so even 200k rows is cheap and covers years-old mail. The pass stops
 // naturally when the query is exhausted.
@@ -1821,7 +1824,8 @@ class MailRepository(
      */
     suspend fun searchIndex(query: String, limit: Int = LOCAL_SEARCH_LIMIT): List<Email> {
         val match = ftsMatch(query) ?: return emptyList()
-        return emailFtsDao.search(match, NOT_SEARCHED_ROLES, limit).map { it.toEmail() }
+        val hits = emailFtsDao.search(match, NOT_SEARCHED_ROLES, limit).map { it.toEmail() }
+        return enrichSearchHitsFromCache(hits)
     }
 
     /** [searchIndex] inside one folder of one account. See [EmailFtsDao.searchFolder]. */
@@ -1832,8 +1836,59 @@ class MailRepository(
         limit: Int = LOCAL_SEARCH_LIMIT,
     ): List<Email> {
         val match = ftsMatch(query) ?: return emptyList()
-        return emailFtsDao.searchFolder(match, accountId, mailboxId, limit)
+        val hits = emailFtsDao.searchFolder(match, accountId, mailboxId, limit)
             .map { it.toEmail().copy(mailboxId = mailboxId) }
+        return enrichSearchHitsFromCache(hits)
+    }
+
+    /**
+     * Enrich local FTS hits with `to` recipients and custom tags from `emails` when cached, so
+     * `To` and `Tag` filters work against local search hits without altering the FTS4 schema.
+     */
+    private suspend fun enrichSearchHitsFromCache(hits: List<Email>): List<Email> {
+        if (hits.isEmpty()) return hits
+        val cachedByKey = hits.groupBy { it.accountId.orEmpty() }
+            .flatMap { (accId, group) ->
+                if (accId.isEmpty()) {
+                    emptyList()
+                } else {
+                    emailDao.emailsByIds(accId, group.map { it.id })
+                }
+            }
+            .associateBy { "${it.accountId}\u0000${it.id}" }
+        return hits.map { hit ->
+            val entity = cachedByKey["${hit.accountId.orEmpty()}\u0000${hit.id}"] ?: return@map hit
+            val cached = entity.toEmail()
+            hit.copy(to = cached.to, keywords = hit.keywords + cached.keywords)
+        }
+    }
+
+    /**
+     * Local cached emails matching [filter] when the search text itself is blank (e.g. searching
+     * by `From` or `To` filter alone).
+     */
+    suspend fun searchCachedByFilter(
+        accountId: String,
+        folderId: String?,
+        filter: MailFilter,
+        limit: Int = LOCAL_SEARCH_LIMIT,
+    ): List<Email> {
+        val folderIds = if (folderId != null) {
+            listOf(folderId)
+        } else {
+            mailboxDao.searchOrder(accountId)
+                .filterNot { it.role?.trim()?.lowercase() in NOT_SEARCHED_ROLES }
+                .map { it.id }
+                .ifEmpty { listOfNotNull(mailboxDao.idForRole(accountId, "inbox")) }
+        }
+        return folderIds
+            .flatMap { boxId -> emailDao.getByMailbox(accountId, boxId) }
+            .sortedByDescending { it.sortKey }
+            .asSequence()
+            .map { it.toEmail() }
+            .filter { it.matchesFilter(filter) }
+            .take(limit)
+            .toList()
     }
 
     /** Build an FTS4 MATCH expression: each word becomes a prefix term, AND-combined ("eco* log*"). */
@@ -2481,42 +2536,25 @@ class MailRepository(
     }
 
     /** IMAP message open: fetch the raw source, parse the body, mark seen when [markRead]. */
-    private suspend fun openEmailImap(credentials: AccountCredentials, emailId: String, markRead: Boolean = true): Email {
-        val cached = emailDao.emailsByIds(credentials.id, listOf(emailId)).firstOrNull()?.toEmail()
-            ?: error("Message is not in the cache.")
-        val mailboxId = cached.mailboxId ?: error("Unknown mailbox for message.")
-        val uid = ImapMailService.uidOf(emailId) ?: error("Not an IMAP message.")
-        val raw = imap.fetchSource(credentials, mailboxId, uid)
-        val body = MimeParser.parseBody(raw)
-        // Refused before parsing: say so rather than render a blank message (the reader turns
-        // this into a translated sentence).
-        if (body.tooLarge) {
+    private suspend fun openEmailImap(
+        credentials: AccountCredentials,
+        emailId: String,
+        markRead: Boolean = true,
+    ): Email = loadImapEmail(
+        credentials = credentials,
+        emailId = emailId,
+        markRead = markRead,
+        imap = imap,
+        cachedLookup = { emailDao.emailsByIds(credentials.id, listOf(emailId)).firstOrNull()?.toEmail() },
+        markSeen = { setRead(credentials, emailId, seen = true) },
+        onTooLarge = { rawChars, maxChars ->
             throw ContentTooLargeException(
-                "Message source is ${raw.length} characters, over the ${MimeParser.MAX_BODY_CHARS} parse limit.",
-                bytes = raw.length.toLong(),
-                maxBytes = MimeParser.MAX_BODY_CHARS.toLong(),
+                "Message source is $rawChars characters, over the $maxChars parse limit.",
+                bytes = rawChars.toLong(),
+                maxBytes = maxChars.toLong(),
             )
-        }
-        if (markRead && !cached.isSeen) {
-            runCatching { setRead(credentials, emailId, seen = true) }
-        }
-        // The cache holds no threading headers; lift them from the source so a reply
-        // built from this email carries In-Reply-To/References.
-        return cached.withBody(body).copy(
-            messageId = headerIds(MimeParser.headerOf(raw, "Message-ID")),
-            references = headerIds(MimeParser.headerOf(raw, "References")),
-            // Lifted here for the same reason as the threading pair: the cache does not hold it, and
-            // an IMAP account is entitled to the same read-receipt prompt a JMAP one gets.
-            dispositionNotificationTo = MimeParser.headerOf(raw, "Disposition-Notification-To"),
-        )
-    }
-
-    /** The `<id@host>` tokens of a Message-ID/References header, brackets kept for re-emission. */
-    private fun headerIds(value: String?): List<String> {
-        if (value.isNullOrBlank()) return emptyList()
-        val bracketed = Regex("<[^<>]+>").findAll(value).map { it.value }.toList()
-        return bracketed.ifEmpty { value.trim().split(Regex("\\s+")).map { "<$it>" } }
-    }
+        },
+    )
 
     /** Attach a parsed [MimeBody] to a cached [Email] so the message view can render it. */
     private fun Email.withBody(body: MimeBody): Email {
@@ -2707,7 +2745,9 @@ class MailRepository(
     ): String {
         rawSourceCache.get(cryptoKey(credentials.id, emailId))?.let { return it }
         val raw = if (credentials.protocol == MailProtocol.IMAP) {
-            val mailboxId = emailDao.mailboxOf(credentials.id, emailId) ?: email.mailboxId
+            val mailboxId = emailDao.mailboxOf(credentials.id, emailId)
+                ?: email.mailboxId
+                ?: ImapMailService.mailboxOf(emailId)
                 ?: error("Unknown mailbox for message.")
             val uid = ImapMailService.uidOf(emailId) ?: error("Not an IMAP message.")
             imap.fetchSource(credentials, mailboxId, uid)
@@ -4415,9 +4455,10 @@ class MailRepository(
      * to be searched, and the folder list itself can be a cached fraction of the account. Only a
      * caller that knows this can put an honest count on screen.
      */
-    suspend fun search(credentials: AccountCredentials, query: SearchQuery, limit: Int = 50): MailSearchResult {
+    suspend fun search(credentials: AccountCredentials, query: SearchQuery, limit: Int = 100): MailSearchResult {
         if (query.isEmpty()) return MailSearchResult(emptyList())
         if (credentials.protocol == MailProtocol.IMAP) {
+            ensureImapMailboxesCached(credentials)
             // Folders come from the cache, so "the whole account" really means "every folder the
             // drawer has heard of"; an account whose folders were never synced falls back to the
             // inbox rather than nothing.
@@ -4481,7 +4522,7 @@ class MailRepository(
      * Results are merged fairly per account, de-duplicated, sorted newest-first and capped at
      * [limit] — see [mergeAccountSearches].
      */
-    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 50): MailSearchResult {
+    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 100): MailSearchResult {
         if (query.isEmpty() || accounts.isEmpty()) return MailSearchResult(emptyList())
         if (accounts.size == 1) {
             val only = accounts.first()
@@ -4511,6 +4552,56 @@ class MailRepository(
             }.awaitAll()
         }
         return mergeAccountSearches(perAccount, limit)
+    }
+
+    /**
+     * Progressive whole-account search: on IMAP, emits cumulative [MailSearchResult] snapshots via
+     * [onProgress] after each folder that produces matches so a 50-100+ subfolder mailbox starts
+     * showing server hits immediately instead of waiting for the entire folder walk to finish.
+     */
+    suspend fun searchProgressive(
+        credentials: AccountCredentials,
+        query: SearchQuery,
+        limit: Int = 50,
+        onProgress: suspend (MailSearchResult) -> Unit,
+    ): MailSearchResult {
+        if (query.isEmpty()) return MailSearchResult(emptyList())
+        if (credentials.protocol != MailProtocol.IMAP) return search(credentials, query, limit)
+        ensureImapMailboxesCached(credentials)
+        val known = imapWholeAccountSearchFolders(
+            mailboxDao.searchOrder(credentials.id),
+            isGmail = isGmailHost(credentials.imap?.host),
+        )
+        val folders = known.ifEmpty { listOfNotNull(mailboxDao.idForRole(credentials.id, "inbox")) }
+        if (folders.isEmpty()) return MailSearchResult(emptyList(), complete = false)
+        val hits = runProgressiveImapSearch(
+            imap = imap,
+            credentials = credentials,
+            folders = folders,
+            criteria = query.toImapCriteria(),
+            requireAttachment = query.requiresLocalScan(),
+            limit = limit,
+            onProgress = onProgress,
+        )
+        return MailSearchResult(
+            emails = hits.messages.map { it.toEmail() },
+            complete = imapSearchComplete(known, hits.complete, hits.messages.size, limit),
+        )
+    }
+
+    /** Populate `mailboxDao` on a dedicated connection if an IMAP account's folder list was never synced. */
+    private suspend fun ensureImapMailboxesCached(credentials: AccountCredentials) {
+        if (mailboxDao.searchOrder(credentials.id).isNotEmpty()) return
+        try {
+            val mailboxes = imap.listMailboxesDedicated(credentials)
+            if (mailboxes.isNotEmpty()) {
+                mailboxDao.replaceAll(credentials.id, mailboxes)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            android.util.Log.w("MailSearch", "folder discovery before search failed: ${error.message}")
+        }
     }
 
     /**
@@ -4674,16 +4765,25 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<Email>> =
-        emailDao.observeMailboxWindow(
+    ): Flow<List<Email>> {
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
+        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
+        return emailDao.observeMailboxWindow(
             accountId = accountId,
             mailboxId = mailboxId,
-            limit = limit,
+            limit = sqlLimit,
             unread = filter.unread,
             starred = filter.starred,
             withAttachment = filter.hasAttachment,
             tagLike = filter.tag?.let(EmailKeywords::likePattern),
-        ).map { rows -> rows.map { it.toEmail() } }
+            fromQuery = fromQuery,
+            toQuery = toQuery,
+        ).map { rows ->
+            val mapped = rows.map { it.toEmail() }
+            if (toQuery != null) mapped.filter { it.matchesFilter(filter) }.take(limit) else mapped
+        }
+    }
 
     /**
      * [observeMailboxWindow] with conversation view on: the same window, one row per thread.
@@ -4704,18 +4804,27 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<InboxRow>> =
-        emailDao.observeMailboxThreadWindow(
+    ): Flow<List<InboxRow>> {
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
+        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
+        return emailDao.observeMailboxThreadWindow(
             accountId = accountId,
             mailboxId = mailboxId,
-            limit = limit,
+            limit = sqlLimit,
             unread = filter.unread,
             starred = filter.starred,
             withAttachment = filter.hasAttachment,
             tagLike = filter.tag?.let(EmailKeywords::likePattern),
+            fromQuery = fromQuery,
+            toQuery = toQuery,
         ).map { rows ->
-            rows.map { InboxRow(email = it.email.toEmail(), threadCount = it.threadCount, unread = it.threadUnread) }
+            val mapped = rows.map {
+                InboxRow(email = it.email.toEmail(), threadCount = it.threadCount, unread = it.threadUnread)
+            }
+            if (toQuery != null) mapped.filter { it.email.matchesFilter(filter) }.take(limit) else mapped
         }
+    }
 
     /**
      * [observeMailboxWindow] over every account at once: the unified inbox's flat rows.
@@ -4744,27 +4853,44 @@ class MailRepository(
      */
     fun observeUnifiedWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
         val perAccount = scopes.map { scope ->
+            val sqlLimit = if (toQuery != null) {
+                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
+            } else {
+                scope.limit
+            }
             emailDao.observeMailboxWindow(
                 accountId = scope.accountId,
                 mailboxId = scope.mailboxId,
-                limit = scope.limit,
+                limit = sqlLimit,
                 unread = filter.unread,
                 starred = filter.starred,
                 withAttachment = filter.hasAttachment,
                 tagLike = filter.tag?.let(EmailKeywords::likePattern),
+                fromQuery = fromQuery,
+                toQuery = toQuery,
             )
         }
         return combine(perAccount) { windows ->
             // Tagged from the SCOPE the flow was built from, not from a column on the row. The two
             // agree today, and taking it from the scope means they cannot start disagreeing.
             scopes.indices
-                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .flatMap { i ->
+                    val mapped = windows[i].map { it to it.toEmail() }
+                    val kept = if (toQuery != null) {
+                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
+                    } else {
+                        mapped
+                    }
+                    kept.map { (entity, email) -> Triple(scopes[i].accountId, entity, email) }
+                }
                 .sortedByDescending { it.second.sortKey }
-                .map { (account, entity) ->
+                .map { (account, entity, email) ->
                     ScopedInboxRow(
                         accountId = account,
-                        row = InboxRow(entity.toEmail(), threadCount = 1, unread = !entity.seen),
+                        row = InboxRow(email, threadCount = 1, unread = !entity.seen),
                     )
                 }
         }
@@ -4783,26 +4909,43 @@ class MailRepository(
      */
     fun observeUnifiedThreadWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
         val perAccount = scopes.map { scope ->
+            val sqlLimit = if (toQuery != null) {
+                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
+            } else {
+                scope.limit
+            }
             emailDao.observeMailboxThreadWindow(
                 accountId = scope.accountId,
                 mailboxId = scope.mailboxId,
-                limit = scope.limit,
+                limit = sqlLimit,
                 unread = filter.unread,
                 starred = filter.starred,
                 withAttachment = filter.hasAttachment,
                 tagLike = filter.tag?.let(EmailKeywords::likePattern),
+                fromQuery = fromQuery,
+                toQuery = toQuery,
             )
         }
         return combine(perAccount) { windows ->
             scopes.indices
-                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .flatMap { i ->
+                    val mapped = windows[i].map { it to it.email.toEmail() }
+                    val kept = if (toQuery != null) {
+                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
+                    } else {
+                        mapped
+                    }
+                    kept.map { (row, email) -> Triple(scopes[i].accountId, row, email) }
+                }
                 .sortedByDescending { it.second.email.sortKey }
-                .map { (account, row) ->
+                .map { (account, row, email) ->
                     ScopedInboxRow(
                         accountId = account,
                         row = InboxRow(
-                            email = row.email.toEmail(),
+                            email = email,
                             threadCount = row.threadCount,
                             unread = row.threadUnread,
                         ),
@@ -5890,6 +6033,66 @@ class MailRepository(
             fromEmail = identity?.email,
         )
     }
+
+    /**
+     * Send an iTIP calendar invitation or update (`METHOD:REQUEST` or `METHOD:CANCEL`): a clean
+     * `text/plain` summary plus `invite.ics` (`text/calendar; method=$method; charset=UTF-8`)
+     * delivered through the persistent outbox over JMAP or SMTP.
+     */
+    suspend fun sendCalendarInvite(
+        credentials: AccountCredentials,
+        recipients: List<String>,
+        subject: String,
+        summaryText: String,
+        ics: String,
+        method: String = "REQUEST",
+    ) {
+        val cleanRecipients = recipients
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (cleanRecipients.isEmpty()) return
+        val normalizedMethod = method.trim().uppercase().ifEmpty { "REQUEST" }
+        val icsBytes = ics.toByteArray(Charsets.UTF_8)
+        val attachment = if (credentials.protocol == MailProtocol.IMAP) {
+            val file = java.io.File.createTempFile("gridlink-invite", ".ics").apply { writeBytes(icsBytes) }
+            EmailBodyPart(
+                partId = file.absolutePath,
+                type = "text/calendar; method=$normalizedMethod; charset=UTF-8",
+                size = icsBytes.size.toLong(),
+                name = "invite.ics",
+                disposition = "attachment",
+            )
+        } else {
+            uploadAttachment(credentials, icsBytes, "text/calendar", "invite.ics")
+        }
+        val identity = accountStore.identities(credentials.id).firstOrNull()
+        enqueueSend(
+            credentials = credentials,
+            to = cleanRecipients,
+            subject = subject,
+            body = summaryText,
+            attachments = listOf(attachment),
+            fromName = identity?.name,
+            fromEmail = identity?.email,
+        )
+    }
+
+    /** Send an iTIP `METHOD:CANCEL` notice to invited guests when an organised event is deleted. */
+    suspend fun sendCalendarCancel(
+        credentials: AccountCredentials,
+        recipients: List<String>,
+        subject: String,
+        summaryText: String,
+        ics: String,
+    ) = sendCalendarInvite(
+        credentials = credentials,
+        recipients = recipients,
+        subject = subject,
+        summaryText = summaryText,
+        ics = ics,
+        method = "CANCEL",
+    )
 
     /**
      * Send a read receipt for a message the user has just said they are happy to acknowledge.

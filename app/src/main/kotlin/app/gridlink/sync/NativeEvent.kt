@@ -179,6 +179,7 @@ object NativeEventDiff {
         EventField.REMINDERS -> event.reminders.distinct().sorted().joinToString(",")
         EventField.RECURRENCE -> normaliseRrule(event.rrule)
         EventField.CATEGORY -> ""
+        EventField.ATTENDEES -> ""
     }
 
     internal fun normaliseRrule(rrule: String?): String =

@@ -196,6 +196,28 @@ class AccountDetailScreenTest {
     }
 
     @Test
+    fun delivery_manualExcludesBackgroundWatch_disablesNotificationsSwitch_andShowsManualNotes() {
+        val id = addImapAccount("Avery")
+        assertFalse(store.isManualDelivery(id))
+
+        show("account/$id")
+        rule.onNodeWithText("How this account gets mail").performScrollTo().performClick()
+        rule.onNodeWithText(
+            "Checks only when you pull down to refresh. No automatic checks or notifications.",
+        ).assertExists()
+        option("Manual").performClick()
+        waitFor { store.deliveryFor(id) == AccountDelivery.MANUAL }
+
+        assertTrue(store.isManualDelivery(id))
+        assertTrue(store.watchedCredentials().none { it.id == id })
+        assertTrue(store.instantCredentials().none { it.id == id })
+        rule.onNodeWithText("Checked when you pull to refresh").performScrollTo().assertExists()
+        rule.onNodeWithText("Off while this account is set to Manual.").performScrollTo().assertExists()
+        switchFor("New-mail notifications").assertIsNotEnabled()
+        switchFor("New-mail notifications").assertIsOff()
+    }
+
+    @Test
     fun delivery_aLinkedSubAccountFollowsItsLogin_andIsNeverFrozenOnItsOwn() {
         val login = addJmapAccount()
         val other = addImapAccount("Blake")

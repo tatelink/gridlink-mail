@@ -1,24 +1,65 @@
 package app.gridlink.ui.gridlink
 
 import android.content.res.Resources
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
+import app.gridlink.ui.gridlink.GridlinkSampleContacts.GridlinkContact
+import app.gridlink.ui.theme.GridlinkDimens
+import app.gridlink.ui.theme.GridlinkRadii
+import app.gridlink.ui.theme.GridlinkSpacing
+import app.gridlink.ui.theme.GridlinkTheme
 import app.gridlink.ui.theme.GridlinkType
+import app.gridlink.ui.theme.gridlinkSenderBarColor
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -133,6 +174,10 @@ fun GridlinkEventFormScreen(
     var category by remember { mutableStateOf(TextFieldValue(initial?.category.orEmpty())) }
     var reminders by remember { mutableStateOf(initial?.reminders.orEmpty().distinct().sorted()) }
     var repeat by remember { mutableStateOf(initial?.rrule) }
+    var guests by remember { mutableStateOf(initial?.guests.orEmpty()) }
+    var guestQuery by remember { mutableStateOf(TextFieldValue()) }
+    var sendInvites by remember { mutableStateOf(initial?.sendInvites ?: true) }
+    val bookContacts = LocalGridlinkBook.current.contacts
     // 🔴 Where the rule counts from. The day on screen is whichever occurrence was tapped, so "9
     // times" counted from it named an end weeks past the real one. Moving the day moves the whole
     // series by as much, which is what the writer does with it.
@@ -151,8 +196,17 @@ fun GridlinkEventFormScreen(
         (initial == null || calendars.any { it.id == initial.calendarId })
 
     val titleFocus = remember { FocusRequester() }
+    val guestsFocus = remember { FocusRequester() }
     val locationFocus = remember { FocusRequester() }
     val notesFocus = remember { FocusRequester() }
+    fun commitTypedGuest(rawText: String = guestQuery.text): Boolean {
+        val parsed = parseTypedGuest(rawText, bookContacts) ?: return false
+        if (guests.none { it.email.equals(parsed.email, ignoreCase = true) }) {
+            guests = guests + parsed
+        }
+        guestQuery = TextFieldValue()
+        return true
+    }
     // 🔴 NEW events only. A blank form opens straight into the title with the keyboard up, the same
     // opening the composer has, because a form that opens inert costs a tap before anything can be
     // typed. An EDIT is the opposite: the event already has a title, you came to change one field
@@ -180,6 +234,15 @@ fun GridlinkEventFormScreen(
                 triedBlank = true
                 titleFocus.requestFocus()
                 return@confirm
+            }
+            val pendingGuest = parseTypedGuest(guestQuery.text, bookContacts)
+            val resolvedGuests = if (
+                pendingGuest != null &&
+                guests.none { it.email.equals(pendingGuest.email, ignoreCase = true) }
+            ) {
+                guests + pendingGuest
+            } else {
+                guests
             }
             onSave(
                 GridlinkEvent(
@@ -211,6 +274,12 @@ fun GridlinkEventFormScreen(
                     // An edit names a calendar only when one was really picked or kept, never the
                     // fallback default: a different id here is what makes the writer move it.
                     calendarId = if (initial != null) calendarPick else calendar?.id,
+                    guests = resolvedGuests,
+                    organizerEmail = initial?.organizerEmail,
+                    organizerName = initial?.organizerName,
+                    isSelfOrganizer = initial?.isSelfOrganizer ?: true,
+                    selfGuestStatus = initial?.selfGuestStatus,
+                    sendInvites = sendInvites,
                 ),
             )
         },
@@ -237,7 +306,7 @@ fun GridlinkEventFormScreen(
             // Next goes to the next typed field and skips the pickers between them, because the
             // pickers are dialogs: sending the ime action into one would open a modal from a keyboard
             // key, over a keyboard that is still up.
-            onImeAction = { locationFocus.requestFocus() },
+            onImeAction = { guestsFocus.requestFocus() },
         )
         GridlinkFormDivider()
 
@@ -314,6 +383,49 @@ fun GridlinkEventFormScreen(
                 )
                 GridlinkFormDivider()
             }
+        }
+
+        GridlinkEventGuestsField(
+            guests = guests,
+            query = guestQuery,
+            contacts = bookContacts,
+            focusRequester = guestsFocus,
+            onQueryChange = { next ->
+                val last = next.text.lastOrNull()
+                if (last == ' ' || last == ',' || last == '\n') {
+                    val before = next.text.dropLast(1)
+                    if (!commitTypedGuest(before)) {
+                        guestQuery = if (last == '\n') TextFieldValue(before) else next
+                    }
+                } else {
+                    guestQuery = next
+                }
+            },
+            onAddContact = { contact ->
+                val email = contact.email.trim()
+                if (email.isNotEmpty() && guests.none { it.email.equals(email, ignoreCase = true) }) {
+                    guests = guests + GridlinkGuest(
+                        email = email,
+                        name = contact.displayName.takeIf { !it.equals(email, ignoreCase = true) },
+                    )
+                }
+                guestQuery = TextFieldValue()
+            },
+            onRemoveGuest = { removed ->
+                guests = guests.filterNot { it.email.equals(removed.email, ignoreCase = true) }
+            },
+            onNext = {
+                if (!commitTypedGuest()) locationFocus.requestFocus()
+            },
+        )
+        GridlinkFormDivider()
+
+        if (guests.isNotEmpty()) {
+            GridlinkEventSendInvitesRow(
+                checked = sendInvites,
+                onToggle = { sendInvites = it },
+            )
+            GridlinkFormDivider()
         }
 
         GridlinkFormTextRow(
@@ -454,3 +566,253 @@ fun GridlinkEventFormScreen(
 
 /** Which picker is open, if any. */
 private enum class GridlinkEventPicker { DATE, START, END, REPEAT, REPEAT_END, REMINDERS, CALENDAR }
+
+private const val MAX_GUEST_SUGGESTIONS = 4
+private val GUEST_FIELD_MIN_WIDTH = 96.dp
+private val GUEST_EMAIL_REGEX = Regex("""[^\s@,]+@[^\s@,.]+(\.[^\s@,.]+)+""")
+
+private fun parseTypedGuest(rawText: String, contacts: List<GridlinkContact>): GridlinkGuest? {
+    val address = rawText.trim().trim(',').trim()
+    if (!GUEST_EMAIL_REGEX.matches(address)) return null
+    val match = contacts.firstOrNull { contact ->
+        contact.email.equals(address, ignoreCase = true) ||
+            contact.emails.any { it.equals(address, ignoreCase = true) }
+    }
+    return GridlinkGuest(
+        email = address,
+        name = match?.displayName?.takeIf { !it.equals(address, ignoreCase = true) },
+    )
+}
+
+private fun guestContactSuggestions(
+    query: String,
+    contacts: List<GridlinkContact>,
+    already: List<GridlinkGuest>,
+): List<GridlinkContact> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return emptyList()
+    val taken = already.mapTo(HashSet()) { it.email.trim().lowercase() }
+    return contacts
+        .asSequence()
+        .filter { it.email.isNotBlank() && it.email.trim().lowercase() !in taken }
+        .filter { contact ->
+            contact.displayName.lowercase().contains(needle) ||
+                contact.email.lowercase().contains(needle)
+        }
+        .take(MAX_GUEST_SUGGESTIONS)
+        .toList()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GridlinkEventGuestsField(
+    guests: List<GridlinkGuest>,
+    query: TextFieldValue,
+    contacts: List<GridlinkContact>,
+    focusRequester: FocusRequester,
+    onQueryChange: (TextFieldValue) -> Unit,
+    onAddContact: (GridlinkContact) -> Unit,
+    onRemoveGuest: (GridlinkGuest) -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val look = GridlinkTheme.look
+    var focused by remember { mutableStateOf(false) }
+    val suggestions = remember(query.text, contacts, guests) {
+        guestContactSuggestions(query.text, contacts, guests)
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { focusRequester.requestFocus() }
+                .padding(
+                    horizontal = GridlinkSpacing.rowHorizontal,
+                    vertical = GridlinkSpacing.s12,
+                ),
+        ) {
+            Text(
+                text = stringResource(R.string.gl_cal_field_guests).uppercase(),
+                style = GridlinkType.sectionLabel,
+                color = if (focused) colors.accent else colors.textSecondary,
+            )
+            Spacer(Modifier.height(GridlinkSpacing.s8))
+            FlowRow(
+                verticalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                guests.forEach { guest ->
+                    GridlinkGuestChip(
+                        guest = guest,
+                        onRemove = { onRemoveGuest(guest) },
+                        modifier = Modifier.padding(end = GridlinkSpacing.s8),
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = GridlinkType.body.copy(color = colors.textPrimary),
+                    cursorBrush = SolidColor(colors.accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onNext = { onNext() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(min = GUEST_FIELD_MIN_WIDTH)
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { focused = it.isFocused }
+                        .testTag("gridlink-event-guests-input"),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (guests.isEmpty() && query.text.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.gl_cal_add_guest_placeholder),
+                                    style = GridlinkType.body,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
+        }
+        if (suggestions.isNotEmpty()) {
+            GridlinkFormDivider()
+            suggestions.forEachIndexed { index, contact ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(GridlinkDimens.compactRow)
+                        .background(colors.surfaceRaised)
+                        .clickable { onAddContact(contact) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = GridlinkSpacing.rowHorizontal),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(GridlinkDimens.senderBarWidth)
+                                .fillMaxHeight()
+                                .padding(vertical = GridlinkSpacing.s8)
+                                .background(
+                                    gridlinkSenderBarColor(look, contact.domain),
+                                    RoundedCornerShape(GridlinkRadii.pill),
+                                ),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = GridlinkSpacing.s12),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = contact.displayName,
+                                style = GridlinkType.senderName,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = contact.email,
+                                style = GridlinkType.metadata,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (index != suggestions.lastIndex) {
+                    GridlinkFormDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GridlinkGuestChip(
+    guest: GridlinkGuest,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(GridlinkRadii.pill)
+    val label = guest.name?.takeIf { it.isNotBlank() } ?: guest.email
+    Row(
+        modifier = modifier
+            .heightIn(min = 32.dp)
+            .clip(shape)
+            .background(colors.selection, shape)
+            .border(GridlinkDimens.hairline, colors.surfaceBorder, shape)
+            .padding(start = GridlinkSpacing.s12, end = GridlinkSpacing.s4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = GridlinkType.chip,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(
+            modifier = Modifier
+                .size(GridlinkDimens.inlineDismiss)
+                .clip(CircleShape)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = stringResource(R.string.gl_compose_remove_named, label),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GridlinkEventSendInvitesRow(
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) }
+            .padding(
+                horizontal = GridlinkSpacing.rowHorizontal,
+                vertical = GridlinkSpacing.s12,
+            )
+            .testTag("gridlink-event-send-invites"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.gl_cal_send_invites_toggle),
+                style = GridlinkType.senderName,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = stringResource(R.string.gl_cal_send_invites_subline),
+                style = GridlinkType.metadata,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(top = GridlinkSpacing.s4),
+            )
+        }
+        Spacer(Modifier.width(GridlinkSpacing.s16))
+        GridlinkOnOffSwitch(checked = checked)
+    }
+}

@@ -29,11 +29,20 @@ data class DavResponse(
      * `sync-collection` uses this to report deletions as `HTTP/1.1 404 Not Found`.
      */
     val status: String?,
+    /**
+     * Every value reported for each [PropKey] inside `200 OK` propstats, in document order.
+     * Needed when a property like `<C:calendar-home-set>` carries multiple `<D:href>` children
+     * (e.g. Open-Xchange reporting separate personal and shared/subscribed calendar homes).
+     */
+    val allProps: Map<PropKey, List<String>> = emptyMap(),
 ) {
     /** True when this response says the resource is gone, which is how a sync reports a delete. */
     val isRemoved: Boolean get() = status?.contains(" 404") == true || status?.contains(" 410") == true
 
     fun prop(key: PropKey): String? = props[key]
+
+    /** Every value reported for [key] in document order; falls back to [props] if [allProps] is empty. */
+    fun props(key: PropKey): List<String> = allProps[key] ?: listOfNotNull(props[key])
 
     /** True when the resource claims [type], given as `namespace|localName`. */
     fun isType(type: String): Boolean = type in resourceTypes
@@ -156,6 +165,7 @@ object MultiStatus {
         private var href: String? = null
         private var status: String? = null
         private var props = HashMap<PropKey, String>()
+        private var allProps = HashMap<PropKey, MutableList<String>>()
         private var resourceTypes = HashSet<String>()
 
         // Which propstat we are inside. Properties are only kept once its status says 200: a
@@ -164,6 +174,7 @@ object MultiStatus {
         private var inPropstat = false
         private var propstatStatus: String? = null
         private var pendingProps = HashMap<PropKey, String>()
+        private var pendingAllProps = HashMap<PropKey, MutableList<String>>()
         private var pendingTypes = HashSet<String>()
 
         private var inResourceType = false
@@ -176,11 +187,13 @@ object MultiStatus {
                     inResponse = true
                     href = null; status = null
                     props = HashMap(); resourceTypes = HashSet()
+                    allProps = HashMap()
                 }
                 uri == DAV && local == "propstat" && inResponse -> {
                     inPropstat = true
                     propstatStatus = null
                     pendingProps = HashMap(); pendingTypes = HashSet()
+                    pendingAllProps = HashMap()
                 }
                 uri == DAV && local == "resourcetype" -> {
                     inResourceType = true
@@ -220,25 +233,20 @@ object MultiStatus {
                             props = props,
                             resourceTypes = resourceTypes,
                             status = status,
+                            allProps = allProps.mapValues { it.value.toList() },
                         )
                     }
                     inResponse = false
                     currentProp = null
                 }
                 uri == DAV && local == "propstat" -> {
-                    // 🔴 Absent status counts as usable. A propstat is REQUIRED to carry one, but a
-                    // server that omits it has still handed us the value, and dropping it silently
-                    // would empty the whole sync on a technicality nobody could see.
-                    if (propstatStatus == null || propstatStatus?.contains(" 200") == true) {
-                        props.putAll(pendingProps)
-                        resourceTypes.addAll(pendingTypes)
-                    }
+                    commitPropstat()
                     inPropstat = false
                     currentProp = null
                 }
                 uri == DAV && local == "resourcetype" -> inResourceType = false
                 uri == DAV && local == "href" && currentProp != null ->
-                    endText { pendingProps[currentProp!!] = decodeHref(it.trim()) }
+                    endText { recordNestedHref(currentProp!!, it) }
                 uri == DAV && local == "href" && inResponse && href == null ->
                     endText { href = it.trim() }
                 uri == DAV && local == "status" ->
@@ -250,7 +258,7 @@ object MultiStatus {
                     // Value already set by a nested <D:href> (the home-set / principal shape).
                     // Its text content is whitespace, and overwriting the URL with it would lose
                     // the only thing the property was asked for.
-                    endText { captured -> pendingProps.getOrPut(key) { captured.trim() } }
+                    endText { captured -> recordScalarProp(key, captured) }
                     currentProp = null
                 }
                 currentProp != null -> if (propDepth > 0) propDepth--
@@ -272,6 +280,32 @@ object MultiStatus {
                 capture = false
                 use(text.toString())
                 text.setLength(0)
+            }
+        }
+
+        private fun recordNestedHref(key: PropKey, raw: String) {
+            val decoded = decodeHref(raw.trim())
+            if (decoded.isEmpty()) return
+            pendingProps.putIfAbsent(key, decoded)
+            pendingAllProps.getOrPut(key) { ArrayList() }.add(decoded)
+        }
+
+        private fun recordScalarProp(key: PropKey, raw: String) {
+            val trimmed = raw.trim()
+            pendingProps.getOrPut(key) { trimmed }
+            if (key !in pendingAllProps) {
+                pendingAllProps[key] = arrayListOf(trimmed)
+            }
+        }
+
+        private fun commitPropstat() {
+            // Absent status counts as usable: a server omitting `<D:status>` still handed us values.
+            if (propstatStatus == null || propstatStatus?.contains(" 200") == true) {
+                pendingProps.forEach { (key, value) -> props.putIfAbsent(key, value) }
+                pendingAllProps.forEach { (key, values) ->
+                    allProps.getOrPut(key) { ArrayList() }.addAll(values)
+                }
+                resourceTypes.addAll(pendingTypes)
             }
         }
     }

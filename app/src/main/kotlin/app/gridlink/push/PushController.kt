@@ -33,6 +33,9 @@ sealed interface PushStatus {
      * whose 30-minute claim would be a lie here.
      */
     data object NotWatched : PushStatus
+
+    /** Checked only when the user pulls down to refresh; no background or launch check. */
+    data object Manual : PushStatus
 }
 
 /**
@@ -120,19 +123,17 @@ object PushController {
         val container = (context.applicationContext as Application).container
         val store = container.accountStore
         val up = container.unifiedPushManager
+        val delivery = store.deliveryFor(accountId)
         return when {
+            // Manual: checked only when the user pulls down to refresh (standalone or via login).
+            delivery == AccountDelivery.MANUAL -> PushStatus.Manual
+            // Not watched in the background at all ("only when I open", standalone or via login).
+            delivery == AccountDelivery.ON_OPEN -> PushStatus.NotWatched
             // Honest status for a linked sub-account: it inherits the login's transport state
             // but the server never pushes its changes there (issue #31) — it is periodic.
-            // Its login set to "only when I open": nothing checks it in the background either.
-            store.account(accountId)?.isLinked == true &&
-                store.deliveryFor(accountId) == AccountDelivery.ON_OPEN -> PushStatus.NotWatched
             store.account(accountId)?.isLinked == true -> PushStatus.Periodic
-            // Not watched at all (issue A8): neither the current account nor covered by push-all,
-            // so no service connection and no 30-minute worker poll ever touches it. Decided before
-            // every connecting/periodic branch below so it can never masquerade as one.
-            store.deliveryFor(accountId) == AccountDelivery.ON_OPEN -> PushStatus.NotWatched
             // Chosen for this account: the 30-minute check, never a connection.
-            store.deliveryFor(accountId) == AccountDelivery.PERIODIC -> PushStatus.Periodic
+            delivery == AccountDelivery.PERIODIC -> PushStatus.Periodic
             up.isActive(accountId) -> PushStatus.ViaUnifiedPush(up.distributorLabel())
             isBatterySaver(context) -> PushStatus.Periodic
             // An open connection wins over a pending UnifiedPush bring-up: apply() keeps

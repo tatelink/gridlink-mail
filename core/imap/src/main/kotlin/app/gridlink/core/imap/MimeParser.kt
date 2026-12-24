@@ -202,6 +202,9 @@ object MimeParser {
     fun headerOf(raw: String, name: String): String? =
         parseHeaders(splitHeaders(raw).first)[name.lowercase()]
 
+    /** Decode RFC 2047 encoded-words and raw 8-bit header bytes in an unfolded header [value]. */
+    fun decodeHeaderValue(value: String?): String? = decodeWords(value)
+
     /**
      * Every top-level header field of a raw message, in original order with duplicates kept
      * (folded continuation lines kept, each after a `\n` with its own leading whitespace, as in
