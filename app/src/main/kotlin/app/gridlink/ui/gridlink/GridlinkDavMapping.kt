@@ -81,26 +81,20 @@ object GridlinkDavMapping {
      */
     data class SizeUnits(val bytes: String, val kilobytes: String, val megabytes: String)
 
-    /**
-     * @param calendars the account's calendars. Only with more than one does an event take its
-     *   calendar's colour; a single-calendar account keeps the organiser colours it always had.
-     * @param text the untitled fallback and the size units, from resources.
-     */
-    fun event(
-        occurrence: CalendarOccurrence,
-        ownDomain: String,
-        calendars: List<GridlinkCalendarInfo> = emptyList(),
-        text: EventText,
-        ownEmails: Set<String> = emptySet(),
-    ): GridlinkEvent {
+    private data class MappedParticipants(
+        val orgEmail: String?,
+        val orgName: String?,
+        val isSelfOrganizer: Boolean,
+        val selfStatus: GridlinkGuestStatus?,
+        val guests: List<GridlinkGuest>,
+    )
+
+    private fun mapParticipants(occurrence: CalendarOccurrence, ownEmails: Set<String>): MappedParticipants {
         val normalizedOwnEmails = ownEmails.mapTo(HashSet()) { it.trim().lowercase() }
         val orgEmail = occurrence.organizerEmail?.trim()?.takeIf { it.isNotEmpty() }
         val orgName = occurrence.organizerCn?.trim()?.takeIf { it.isNotEmpty() }
-        val isSelfOrganizer = when {
-            orgEmail == null -> true
-            normalizedOwnEmails.isNotEmpty() -> orgEmail.lowercase() in normalizedOwnEmails
-            else -> false
-        }
+        val isSelfOrganizer = orgEmail == null ||
+            (normalizedOwnEmails.isNotEmpty() && orgEmail.lowercase() in normalizedOwnEmails)
         val selfStatus = if (!isSelfOrganizer && orgEmail != null) {
             occurrence.attendees
                 .firstOrNull { it.email.trim().lowercase() in normalizedOwnEmails }
@@ -118,6 +112,22 @@ object GridlinkDavMapping {
                     status = guestStatusOf(attendee.partstat),
                 )
             }
+        return MappedParticipants(orgEmail, orgName, isSelfOrganizer, selfStatus, guests)
+    }
+
+    /**
+     * @param calendars the account's calendars. Only with more than one does an event take its
+     *   calendar's colour; a single-calendar account keeps the organiser colours it always had.
+     * @param text the untitled fallback and the size units, from resources.
+     */
+    fun event(
+        occurrence: CalendarOccurrence,
+        ownDomain: String,
+        calendars: List<GridlinkCalendarInfo> = emptyList(),
+        text: EventText,
+        ownEmails: Set<String> = emptySet(),
+    ): GridlinkEvent {
+        val people = mapParticipants(occurrence, ownEmails)
         return GridlinkEvent(
             id = PREFIX + occurrence.uid + "@" + occurrence.date + (occurrence.start?.let { "T$it" } ?: ""),
             title = occurrence.summary?.takeIf { it.isNotBlank() } ?: text.untitled,
@@ -125,7 +135,7 @@ object GridlinkDavMapping {
             start = occurrence.start,
             end = occurrence.end,
             location = occurrence.location?.takeIf { it.isNotBlank() },
-            domain = orgEmail
+            domain = people.orgEmail
                 ?.substringAfter('@', "")
                 ?.takeIf { it.isNotBlank() }
                 ?: ownDomain,
@@ -153,11 +163,11 @@ object GridlinkDavMapping {
             calendarTint = calendars.takeIf { it.size > 1 }
                 ?.firstOrNull { it.id == occurrence.calendarUrl }
                 ?.tint,
-            guests = guests,
-            organizerEmail = orgEmail,
-            organizerName = orgName,
-            isSelfOrganizer = isSelfOrganizer,
-            selfGuestStatus = selfStatus,
+            guests = people.guests,
+            organizerEmail = people.orgEmail,
+            organizerName = people.orgName,
+            isSelfOrganizer = people.isSelfOrganizer,
+            selfGuestStatus = people.selfStatus,
         )
     }
 

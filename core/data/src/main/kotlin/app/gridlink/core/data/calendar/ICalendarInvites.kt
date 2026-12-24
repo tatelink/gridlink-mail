@@ -233,7 +233,8 @@ internal object ICalendarInvites {
                 continue
             }
             val closesCalendar = name == "END" && comp == "VCALENDAR"
-            if (depth == 1 && !emitted && (name == "BEGIN" || closesCalendar)) {
+            val beforeChildOrEnd = name == "BEGIN" || closesCalendar
+            if (depth == 1 && !emitted && beforeChildOrEnd) {
                 out += listOf("METHOD:$method")
                 emitted = true
             }

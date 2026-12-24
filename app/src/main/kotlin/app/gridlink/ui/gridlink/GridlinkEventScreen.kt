@@ -1133,7 +1133,7 @@ private fun GridlinkEventGuestRow(
     val hasDistinctName = !guest.name.isNullOrBlank() && !guest.name.equals(guest.email, ignoreCase = true)
     val primaryText = if (hasDistinctName) guest.name.orEmpty() else guest.email
     val pillShape = RoundedCornerShape(GridlinkRadii.pill)
-    val (pillLabel, pillText, pillBg, pillBorder) = when (guest.status) {
+    val pillStyle = when (guest.status) {
         GridlinkGuestStatus.GOING -> GuestPillStyle(
             label = stringResource(R.string.gl_cal_guest_going),
             text = GUEST_GOING_TEXT,
@@ -1191,15 +1191,15 @@ private fun GridlinkEventGuestRow(
         Box(
             modifier = Modifier
                 .clip(pillShape)
-                .background(pillBg, pillShape)
-                .border(GridlinkDimens.hairline, pillBorder, pillShape)
+                .background(pillStyle.bg, pillShape)
+                .border(GridlinkDimens.hairline, pillStyle.border, pillShape)
                 .padding(horizontal = GridlinkSpacing.s12, vertical = GridlinkSpacing.s4),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = pillLabel,
+                text = pillStyle.label,
                 style = GridlinkType.badge,
-                color = pillText,
+                color = pillStyle.text,
                 maxLines = 1,
             )
         }
