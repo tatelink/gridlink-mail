@@ -1,6 +1,7 @@
 package app.gridlink.core.data.mail
 
 import app.gridlink.core.jmap.model.Email
+import app.gridlink.core.jmap.model.EmailAddress
 
 /**
  * The quick filters a mail list can be narrowed by: unread, starred, has an attachment, tag,
@@ -74,19 +75,19 @@ data class MailFilter(
  */
 fun Email.matchesFilter(filter: MailFilter): Boolean {
     if (filter.isEmpty) return true
-    val fromNeedle = filter.from.trim()
-    val toNeedle = filter.to.trim()
-    val flagsMatch = (!filter.unread || !isSeen) &&
+    return matchesFilterFlags(filter) &&
+        from.matchesAddressNeedle(filter.from.trim()) &&
+        (to + cc).matchesAddressNeedle(filter.to.trim())
+}
+
+private fun Email.matchesFilterFlags(filter: MailFilter): Boolean =
+    (!filter.unread || !isSeen) &&
         (!filter.starred || isFlagged) &&
         (!filter.hasAttachment || hasAttachment) &&
         (filter.tag == null || keywords[filter.tag] == true)
-    val fromMatches = fromNeedle.isEmpty() || from.any { addr ->
-        addr.name?.contains(fromNeedle, ignoreCase = true) == true ||
-            addr.email.contains(fromNeedle, ignoreCase = true)
+
+private fun List<EmailAddress>.matchesAddressNeedle(needle: String): Boolean =
+    needle.isEmpty() || any { addr ->
+        addr.name?.contains(needle, ignoreCase = true) == true ||
+            addr.email.contains(needle, ignoreCase = true)
     }
-    val toMatches = toNeedle.isEmpty() || (to + cc).any { addr ->
-        addr.name?.contains(toNeedle, ignoreCase = true) == true ||
-            addr.email.contains(toNeedle, ignoreCase = true)
-    }
-    return flagsMatch && fromMatches && toMatches
-}

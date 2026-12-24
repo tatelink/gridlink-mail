@@ -639,7 +639,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         ) { q, f, isOpen -> Triple(q, f, isOpen) }
             .distinctUntilChanged()
             .flatMapLatest { (q, f, isOpen) ->
-                if (q.text.isEmpty() && !(isOpen && (f.hasFrom || f.hasTo))) {
+                val hasAddressFilter = isOpen && (f.hasFrom || f.hasTo)
+                if (q.text.isEmpty() && !hasAddressFilter) {
                     flowOf(null)
                 } else {
                     flow {

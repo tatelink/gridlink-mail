@@ -2352,7 +2352,7 @@ fun GridlinkRoot(
 
             /** What the thread's action buttons do, wherever the thread is being drawn. */
             val threadActions: (GridlinkMessage) -> (GridlinkThreadAction) -> Unit = { message ->
-                { action ->
+                fun(action: GridlinkThreadAction) {
                     when (action) {
                         // Every answer to a message goes out from the account it arrived at, which
                         // in the unified inbox is often not the active one. See

@@ -183,13 +183,17 @@ fun GridlinkHomeHost(
     // [GridlinkMailViewModel.inboxWindow] uses.
     val unified = remember(accounts, unifiedActive, accountDisplay) {
         val usable = accounts.filter { it.inboxId != null }
-        if (usable.size < 2) null else GridlinkUnifiedInbox(
-            active = unifiedActive,
-            // Summed off the accounts themselves, which is where the per-account unread already
-            // lives. The folder tree beside this row belongs to ONE account and cannot answer it.
-            unread = usable.sumOf { it.unread },
-            accountLabel = accountDisplay,
-        )
+        if (usable.size < 2) {
+            null
+        } else {
+            GridlinkUnifiedInbox(
+                active = unifiedActive,
+                // Summed off the accounts themselves, which is where the per-account unread already
+                // lives. The folder tree beside this row belongs to ONE account and cannot answer it.
+                unread = usable.sumOf { it.unread },
+                accountLabel = accountDisplay,
+            )
+        }
     }
 
     // 🔴 One attacher, and the sender is built AROUND it. It holds the staged file behind every

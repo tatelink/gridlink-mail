@@ -516,25 +516,28 @@ fun rememberGridlinkFilter(
  * AND, not OR: each lit chip is a further condition. "Unread" plus "Attachments" means unread mail
  * that has an attachment, which is what the pair of them reads as on screen.
  */
-fun GridlinkMessage.matchesFilter(filter: MailFilter): Boolean {
-    val fromNeedle = filter.from.trim()
-    val toNeedle = filter.to.trim()
-    val flagsMatch = (!filter.unread || unread) &&
+fun GridlinkMessage.matchesFilter(filter: MailFilter): Boolean =
+    matchesFilterFlags(filter) &&
+        matchesFromNeedle(filter.from.trim()) &&
+        matchesToNeedle(filter.to.trim())
+
+private fun GridlinkMessage.matchesFilterFlags(filter: MailFilter): Boolean =
+    (!filter.unread || unread) &&
         (!filter.starred || starred) &&
         (!filter.hasAttachment || hasAttachment) &&
         (filter.tag == null || filter.tag in tags)
-    val fromMatches = fromNeedle.isEmpty() ||
-        sender.contains(fromNeedle, ignoreCase = true) ||
-        address.contains(fromNeedle, ignoreCase = true)
-    val toMatches = toNeedle.isEmpty() ||
-        toLine.any { it.contains(toNeedle, ignoreCase = true) } ||
-        (
-            sentTo != null && (
-                sentTo.name.contains(toNeedle, ignoreCase = true) ||
-                    sentTo.address.contains(toNeedle, ignoreCase = true)
-                )
-            )
-    return flagsMatch && fromMatches && toMatches
+
+private fun GridlinkMessage.matchesFromNeedle(needle: String): Boolean =
+    needle.isEmpty() ||
+        sender.contains(needle, ignoreCase = true) ||
+        address.contains(needle, ignoreCase = true)
+
+private fun GridlinkMessage.matchesToNeedle(needle: String): Boolean {
+    if (needle.isEmpty()) return true
+    if (toLine.any { it.contains(needle, ignoreCase = true) }) return true
+    val target = sentTo ?: return false
+    return target.name.contains(needle, ignoreCase = true) ||
+        target.address.contains(needle, ignoreCase = true)
 }
 
 /**
