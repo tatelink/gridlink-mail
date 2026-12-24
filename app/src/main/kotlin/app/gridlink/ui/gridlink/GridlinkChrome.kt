@@ -773,7 +773,7 @@ private fun GridlinkPillItem(
             tint = tint,
             modifier = Modifier.size(20.dp),
         )
-        val maxSize = GridlinkType.toolbarLabel.fontSize
+        val maxSize = gridlinkPillLabelMaxSp(GridlinkType.toolbarLabel.fontSize)
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
@@ -782,10 +782,14 @@ private fun GridlinkPillItem(
             maxLines = 1,
             // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
             // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
-            autoSize = TextAutoSize.StepBased(gridlinkPillLabelMinSp(maxSize), maxSize, 0.5.sp),
+            autoSize = TextAutoSize.StepBased(
+                gridlinkPillLabelMinSp(maxSize),
+                maxSize,
+                gridlinkPillLabelStepSp(),
+            ),
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp).padding(top = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 2.dp),
         )
     }
 }
@@ -887,11 +891,24 @@ fun GridlinkComposeButton(
 val GRIDLINK_PILL_HEIGHT = 64.dp
 
 /**
- * The physical shrink floor for a bottom-bar or circular-action label: 8dp regardless of system
- * font scale, converted back to `sp` so `TextAutoSize.StepBased` does not raise its own floor to
- * 16dp at 2.0x font size (GitHub #46). Clamped to [maxSize] when font scale is below 1.0x.
+ * Physical bounds for a 64dp bottom-pill or circular-action label (GitHub #46):
+ * - [PILL_LABEL_FLOOR] (8dp) keeps `TextAutoSize.StepBased` from inflating its minimum to 16dp at
+ *   2.0x system font scale.
+ * - [PILL_LABEL_CEILING] (13.5dp) keeps the label + 20dp icon stack clear of the 24dp semicircular
+ *   capsule corners inside the 48dp inner pill height at 2.0x font scale, while leaving 1.0x–1.2x
+ *   (`11.sp`) untouched.
  */
 private val PILL_LABEL_FLOOR = 8.dp
+private val PILL_LABEL_CEILING = 13.5.dp
+private val PILL_LABEL_STEP = 0.5.dp
+
+@Composable
+@ReadOnlyComposable
+internal fun gridlinkPillLabelMaxSp(requested: TextUnit): TextUnit =
+    with(LocalDensity.current) {
+        val ceiling = PILL_LABEL_CEILING.toSp()
+        if (requested.value <= ceiling.value) requested else ceiling
+    }
 
 @Composable
 @ReadOnlyComposable
@@ -899,6 +916,11 @@ internal fun gridlinkPillLabelMinSp(maxSize: TextUnit): TextUnit {
     val floor = with(LocalDensity.current) { PILL_LABEL_FLOOR.toSp() }
     return if (floor.value <= maxSize.value) floor else maxSize
 }
+
+@Composable
+@ReadOnlyComposable
+internal fun gridlinkPillLabelStepSp(): TextUnit =
+    with(LocalDensity.current) { PILL_LABEL_STEP.toSp() }
 
 // The Auto / Day / Night / OLED override pill used to live here, summoned by a long-press on the
 // screen title and dismissed on an idle timeout. It is gone: the control Tate asked for is a

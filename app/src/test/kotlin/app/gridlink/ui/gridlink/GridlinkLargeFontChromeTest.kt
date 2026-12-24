@@ -36,27 +36,34 @@ class GridlinkLargeFontChromeTest {
     fun pillLabelMinSp_keepsPhysical8dpAtDoubleFontScale_andClampsAtHalfScale() {
         var minAtNormal = 0f
         var minAtDouble = 0f
+        var maxAtNormal = 0f
+        var maxAtDouble = 0f
         var minAtHalf = 0f
-        val maxSize = 11.sp
+        val requested = 11.sp
 
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 1f)) {
-                minAtNormal = gridlinkPillLabelMinSp(maxSize).value
+                maxAtNormal = gridlinkPillLabelMaxSp(requested).value
+                minAtNormal = gridlinkPillLabelMinSp(maxAtNormal.sp).value
             }
             CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 2f)) {
-                minAtDouble = gridlinkPillLabelMinSp(maxSize).value
+                maxAtDouble = gridlinkPillLabelMaxSp(requested).value
+                minAtDouble = gridlinkPillLabelMinSp(maxAtDouble.sp).value
             }
             CompositionLocalProvider(LocalDensity provides Density(density = 2f, fontScale = 0.5f)) {
-                minAtHalf = gridlinkPillLabelMinSp(maxSize).value
+                val maxHalf = gridlinkPillLabelMaxSp(requested)
+                minAtHalf = gridlinkPillLabelMinSp(maxHalf).value
             }
         }
 
+        assertEquals(11f, maxAtNormal, 0.01f)
         assertEquals(8f, minAtNormal, 0.01f)
-        // At 2.0x fontScale, 4.sp * 2.0 = 8dp physical floor instead of inflating to 16dp.
+        // At 2.0x fontScale, ceiling caps at 13.5dp (6.75sp) and floor stays 8dp (4.0sp).
+        assertEquals(6.75f, maxAtDouble, 0.01f)
         assertEquals(4f, minAtDouble, 0.01f)
         // At 0.5x fontScale, 8.dp.toSp() is 16.sp, which is clamped to maxSize (11.sp).
         assertEquals(11f, minAtHalf, 0.01f)
-        assertTrue(minAtHalf <= maxSize.value)
+        assertTrue(minAtHalf <= requested.value)
     }
 
     @Test

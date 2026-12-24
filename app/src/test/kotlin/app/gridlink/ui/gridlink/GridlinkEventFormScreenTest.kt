@@ -299,9 +299,9 @@ class GridlinkEventFormScreenTest {
 
         val DAY: LocalDate = LocalDate.of(2026, 8, 20)
         const val HINT_TITLE = "An event needs a title."
-        const val TITLE = 0
-        const val LOCATION = 1
-        const val NOTES = 2
-        const val CATEGORY = 3
+        const val TITLE = 0 // Slot 1 is Guests (#53).
+        const val LOCATION = 2
+        const val NOTES = 3
+        const val CATEGORY = 4
     }
 }

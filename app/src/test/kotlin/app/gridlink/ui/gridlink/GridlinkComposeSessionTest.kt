@@ -100,7 +100,11 @@ class GridlinkComposeSessionTest {
         val firstSession = GridlinkComposeSession(firstHandle)
         firstSession.open(
             GridlinkComposeRequest(
-                draft = GridlinkComposeDraft.Reply.copy(from = GridlinkFrom("corp", "tate@corp.test")),
+                draft = GridlinkComposeDraft.Fresh.copy(
+                    subject = "Ship check",
+                    body = "Initial note.",
+                    from = GridlinkFrom("corp", "tate@corp.test"),
+                ),
                 focus = GridlinkComposeField.NONE,
             ),
         )
@@ -130,8 +134,8 @@ class GridlinkComposeSessionTest {
 
         rule.onNodeWithContentDescription("Remove ops@gridlink.me").assertExists()
         val restoredFields = rule.onAllNodes(hasSetTextAction())
-        restoredFields[1].assert(hasText("${GridlinkComposeDraft.Reply.subject} - unfolded"))
-        restoredFields[2].assert(hasText("${GridlinkComposeDraft.Reply.body} Extra fold test."))
+        restoredFields[1].assert(hasText("Ship check - unfolded"))
+        restoredFields[2].assert(hasText("Initial note. Extra fold test."))
         rule.onAllNodes(hasTestTag("gridlink-compose-html-signature")).assertCountEquals(0)
 
         // Sending clears the session so a subsequent rotation stays closed.
