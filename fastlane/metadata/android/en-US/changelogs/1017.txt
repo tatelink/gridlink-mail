@@ -1,0 +1,6 @@
+Gridlink Mail 2.1.14.
+
+- Calendar invitations: invite guests, track Going / Maybe / Declined replies, and RSVP on the Calendar tab.
+- HTML signatures: full styling, brand colors, and inline company logos.
+- Drawer & sync: collapsible subfolders, friendly Account Name, Manual pull-to-refresh mode, and From / To search filters.
+- Fixes: drafts stay open when folding or rotating, multi-folder IMAP search, uncached IMAP open, mailbox.org CalDAV, and large-font bottom bars.
