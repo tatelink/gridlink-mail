@@ -1,0 +1,252 @@
+package app.gridlink.core.data.mail
+
+import app.gridlink.core.data.account.AccountCredentials
+import app.gridlink.core.data.account.ConnectionSecurity
+import app.gridlink.core.data.account.MailEndpoint
+import app.gridlink.core.data.account.MailProtocol
+import app.gridlink.core.imap.ImapClient
+import app.gridlink.core.imap.ImapSearchCriteria
+import app.gridlink.core.imap.SmtpClient
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.Closeable
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Progressive whole-account IMAP search across many subfolders, on a dedicated short-lived
+ * connection that does not block behind an in-flight background folder sync.
+ */
+class ImapProgressiveSearchTest {
+
+    @Test
+    fun `progressive search emits cumulative sorted partial results after each matching folder`() = runBlocking {
+        MultiConnectionImap { _, tag, line, state ->
+            when {
+                line.startsWith("SELECT") -> {
+                    state.selected = line.removePrefix("SELECT ").trim('"')
+                    selectOk(tag)
+                }
+                line.startsWith("UID SEARCH") -> when (state.selected) {
+                    "INBOX" -> "* SEARCH $OLDER_UID\r\n$tag OK search done\r\n"
+                    "EmptySubfolder" -> "* SEARCH\r\n$tag OK search done\r\n"
+                    "Projects/2026" -> "* SEARCH $NEWER_UID\r\n$tag OK search done\r\n"
+                    else -> "* SEARCH\r\n$tag OK search done\r\n"
+                }
+                line.startsWith("UID FETCH $OLDER_UID") ->
+                    fetchHit(tag, OLDER_UID, "Mon, 15 Jun 2026 10:00:00 +0000", "Older inbox match")
+                line.startsWith("UID FETCH $NEWER_UID") ->
+                    fetchHit(tag, NEWER_UID, "Wed, 17 Jun 2026 16:00:00 +0000", "Newer project match")
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val emissions = mutableListOf<List<String>>()
+            val hits = runProgressiveImapSearch(
+                imap = newService(),
+                credentials = server.credentials,
+                folders = listOf("INBOX", "EmptySubfolder", "Projects/2026", "TrailingEmpty"),
+                criteria = ImapSearchCriteria(text = "match"),
+                requireAttachment = false,
+                limit = SEARCH_LIMIT,
+                onProgress = { partial ->
+                    assertFalse("partial emissions must remain incomplete", partial.complete)
+                    emissions += partial.emails.map { it.subject.orEmpty() }
+                },
+            )
+
+            // Only the 2 folders with matches emit; the 2 empty subfolders produce no redundant emissions,
+            // and the 2nd emission sorts the newer Projects/2026 hit ahead of the older INBOX hit.
+            assertEquals(
+                listOf(
+                    listOf("Older inbox match"),
+                    listOf("Newer project match", "Older inbox match"),
+                ),
+                emissions,
+            )
+            assertTrue(hits.complete)
+            assertEquals(
+                listOf("Newer project match", "Older inbox match"),
+                hits.messages.map { it.subject },
+            )
+        }
+    }
+
+    @Test
+    fun `search opens its own connection instead of blocking behind an active folder sync`() = runBlocking {
+        val syncEnteredList = CompletableDeferred<Unit>()
+        val releaseSync = CountDownLatch(1)
+        MultiConnectionImap { connIndex, tag, line, state ->
+            when {
+                // Connection 1 is a background folder sync stalled inside LIST while holding pool mutex.
+                connIndex == 1 && line.startsWith("LIST") -> {
+                    syncEnteredList.complete(Unit)
+                    releaseSync.await(SYNC_HOLD_SECONDS, TimeUnit.SECONDS)
+                    "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n$tag OK list done\r\n"
+                }
+                line.startsWith("SELECT") -> {
+                    state.selected = line.removePrefix("SELECT ").trim('"')
+                    selectOk(tag)
+                }
+                line.startsWith("UID SEARCH") -> "* SEARCH $NEWER_UID\r\n$tag OK search done\r\n"
+                line.startsWith("UID FETCH") ->
+                    fetchHit(tag, NEWER_UID, "Wed, 17 Jun 2026 16:00:00 +0000", "Unblocked subfolder hit")
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val service = newService()
+            val syncJob = async {
+                service.loadFolder(server.credentials, requestedMailboxId = "INBOX", limit = SEARCH_LIMIT)
+            }
+            try {
+                syncEnteredList.await()
+                val searchHits = withTimeout(SEARCH_TIMEOUT_MS) {
+                    service.search(
+                        credentials = server.credentials,
+                        mailboxIds = listOf("Subfolder/Deep"),
+                        criteria = ImapSearchCriteria(text = "hit"),
+                        requireAttachment = false,
+                        limit = SEARCH_LIMIT,
+                    )
+                }
+                assertEquals(listOf("Unblocked subfolder hit"), searchHits.messages.map { it.subject })
+                assertTrue("sync must still be in flight when search completes", syncJob.isActive)
+                assertEquals(2, server.connectionsOpened.get())
+            } finally {
+                releaseSync.countDown()
+                syncJob.await()
+            }
+        }
+    }
+
+    @Test
+    fun `MailRepository search populates never-synced IMAP folders before reading searchOrder`() {
+        val source = locate("core/data/src/main/kotlin/app/gridlink/core/data/mail/MailRepository.kt").readText()
+        val start = source.indexOf("suspend fun search(credentials: AccountCredentials")
+        check(start >= 0)
+        val end = source.indexOf("suspend fun search(accounts:", start)
+        check(end > start)
+        val branch = source.substring(start, end)
+        val populateIdx = branch.indexOf("ensureImapMailboxesCached(credentials)")
+        val knownIdx = branch.indexOf("val known = imapWholeAccountSearchFolders(")
+        assertTrue("search must ensure IMAP folders are cached before reading searchOrder", populateIdx in 1..<knownIdx)
+    }
+
+    private fun newService() = ImapMailService(
+        imapClient = ImapClient(),
+        smtpClient = SmtpClient(),
+        tokenRefresher = OAuthTokenRefresher(
+            refreshTokens = { _, _, _ -> error("no OAuth") },
+            readOAuth = { null },
+            persistTokens = { _, _, _, _ -> },
+        ),
+    )
+
+    private fun selectOk(tag: String): String =
+        "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 100] ok\r\n$tag OK [READ-WRITE] selected\r\n"
+
+    private fun fetchHit(tag: String, uid: Long, date: String, subject: String): String =
+        "* 1 FETCH (UID $uid FLAGS (\\Seen) INTERNALDATE \"17-Jun-2026 16:00:00 +0000\" " +
+            "ENVELOPE (\"$date\" \"$subject\" " +
+            "((\"Sender\" NIL \"sender\" \"example.org\")) NIL NIL " +
+            "((NIL NIL \"avery\" \"example.org\")) NIL NIL NIL \"<id-$uid@example.org>\") " +
+            "BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 12 1))\r\n" +
+            "$tag OK fetch done\r\n"
+
+    private fun locate(relative: String): File {
+        val fromModule = relative.substringAfter("core/data/")
+        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+        while (dir != null) {
+            File(dir, relative).takeIf { it.isFile }?.let { return it }
+            File(dir, fromModule).takeIf { it.isFile }?.let { return it }
+            dir = dir.parentFile
+        }
+        error("Cannot find $relative from ${System.getProperty("user.dir")}")
+    }
+
+    private class ConnState(var selected: String = "")
+
+    private class MultiConnectionImap(
+        private val responder: (connIndex: Int, tag: String, line: String, state: ConnState) -> String,
+    ) : Closeable {
+        private val server = ServerSocket(0, ACCEPT_BACKLOG, InetAddress.getLoopbackAddress())
+        val connectionsOpened = AtomicInteger(0)
+        val credentials = AccountCredentials(
+            server = "imap.example",
+            username = "avery@example.org",
+            password = "secret",
+            id = "acct",
+            protocol = MailProtocol.IMAP,
+            imap = MailEndpoint(server.inetAddress.hostAddress!!, server.localPort, ConnectionSecurity.NONE),
+        )
+
+        private val acceptThread = Thread(::acceptLoop, "progressive-imap-accept").apply {
+            isDaemon = true
+            start()
+        }
+
+        private fun acceptLoop() {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                val idx = connectionsOpened.incrementAndGet()
+                Thread({ serve(idx, socket) }, "progressive-imap-conn-$idx").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+
+        private fun serve(idx: Int, socket: Socket) {
+            runCatching {
+                socket.use { conn ->
+                    val state = ConnState()
+                    val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+                    val writer = OutputStreamWriter(conn.outputStream, Charsets.ISO_8859_1)
+                    writer.write("* OK fake IMAP ready\r\n")
+                    writer.flush()
+                    var open = true
+                    while (open) {
+                        val raw = reader.readLine()
+                        if (raw == null) {
+                            open = false
+                        } else {
+                            val tag = raw.substringBefore(' ')
+                            val line = raw.substringAfter(' ')
+                            writer.write(responder(idx, tag, line, state))
+                            writer.flush()
+                            if (line.startsWith("LOGOUT")) open = false
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+            acceptThread.join(JOIN_TIMEOUT_MS)
+        }
+    }
+
+    private companion object {
+        const val OLDER_UID = 11L
+        const val NEWER_UID = 25L
+        const val SEARCH_LIMIT = 50
+        const val SEARCH_TIMEOUT_MS = 3_000L
+        const val SYNC_HOLD_SECONDS = 5L
+        const val ACCEPT_BACKLOG = 8
+        const val JOIN_TIMEOUT_MS = 1_000L
+    }
+}

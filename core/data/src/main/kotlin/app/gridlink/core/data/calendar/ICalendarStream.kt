@@ -342,7 +342,9 @@ object ICalendarStream {
         val endLine = first("DTEND")
         val end = when {
             endLine != null -> parseDateTime(endLine, resolveZone(endLine.param("TZID"), zones, zone))?.value
+            // RFC 5545 §3.6.1: a VALUE=DATE VEVENT without DTEND or DURATION lasts 1 day.
             else -> first("DURATION")?.let { duration(it.value) }?.let { start.value.plus(it) }
+                ?: if (start.dateOnly) start.value.plusDays(1) else null
         }
 
         // A CalDAV resource is identified by its href, so a card without a UID is still usable; the

@@ -77,6 +77,9 @@ object Recurrence {
     /** Most periods (days/weeks/months/years) the walk will examine before giving up. */
     const val MAX_PERIODS = 10_000
 
+    /** Higher ceiling when COUNT forces walking from DTSTART across decades of daily/weekly periods. */
+    const val MAX_COUNT_PERIODS = 100_000
+
     /** RFC 5545's bound on a BYSETPOS value: a position within a year's worth of days. */
     private const val MAX_SET_POS = 366
 
@@ -168,8 +171,9 @@ object Recurrence {
             }
         }
 
+        val periodLimit = if (rule.count != null) MAX_COUNT_PERIODS else MAX_PERIODS
         var periods = 0
-        while (periods++ < MAX_PERIODS) {
+        while (periods++ < periodLimit) {
             for (date in daysIn(rule, cursor, start)) {
                 if (date < start) continue
                 if (rule.until != null && date > rule.until) return out

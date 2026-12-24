@@ -9,9 +9,21 @@ import kotlinx.serialization.Serializable
  *   safety poll. The global Battery saver still turns every INSTANT account into a 30-minute one.
  * - [PERIODIC]: the 30-minute background check only, no connection held open.
  * - [ON_OPEN]: nothing in the background; the account is read while the app is open.
+ * - [MANUAL]: checked only when the user pulls down to refresh; no background or launch checks, and
+ *   no new-mail notifications.
  */
 @Serializable
-enum class AccountDelivery { INSTANT, PERIODIC, ON_OPEN }
+enum class AccountDelivery {
+    INSTANT,
+    PERIODIC,
+    ON_OPEN,
+    MANUAL,
+    ;
+
+    /** True when background push or the 30-minute worker watches this account. */
+    val isBackgroundWatched: Boolean
+        get() = this == INSTANT || this == PERIODIC
+}
 
 /**
  * The delivery an account actually gets.

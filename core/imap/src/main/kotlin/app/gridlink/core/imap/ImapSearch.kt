@@ -152,6 +152,7 @@ fun ImapSession.searchFolders(
     requireAttachment: Boolean,
     limit: Int,
     stillWanted: () -> Boolean = { true },
+    onFolderHits: (ImapFolderHits) -> Unit = {},
     onFolderError: (mailbox: String, error: Throwable) -> Unit = { _, _ -> },
 ): List<ImapFolderHits> {
     if (limit <= 0) return emptyList()
@@ -167,7 +168,11 @@ fun ImapSession.searchFolders(
             continue
         }
         if (scan.messages.isNotEmpty() || scan.truncated) {
-            hits += ImapFolderHits(mailbox, scan.messages, incomplete = scan.truncated)
+            val folderHits = ImapFolderHits(mailbox, scan.messages, incomplete = scan.truncated)
+            hits += folderHits
+            if (scan.messages.isNotEmpty()) {
+                onFolderHits(folderHits)
+            }
         }
     }
     return hits
