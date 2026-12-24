@@ -653,8 +653,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                             emit(answer(q, local.emails, searching = true, complete = false))
                         }
                         delay(SEARCH_DEBOUNCE_MS)
-                        // Leg 2. Merged, never substituted — see the note above.
-                        val server = serverSearch(q, f)
+                        // Leg 2. Merged, never substituted — see the note above. On IMAP whole-account
+                        // searches, partial hits stream folder by folder so large folder trees respond fast.
+                        val server = serverSearch(q, f) { partial ->
+                            emit(merged(q, local, partial, searching = true))
+                        }
                         emit(merged(q, local, server))
                         // The crawl indexes the mailbox behind this, newest first. Re-run the cheap leg
                         // as it lands so older mail appears progressively rather than waiting for the
@@ -695,7 +698,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /** The server leg. Failures come back as a value, never a throw. */
-    private suspend fun serverSearch(q: SearchAsk, f: MailFilter): MailSearchResult {
+    private suspend fun serverSearch(
+        q: SearchAsk,
+        f: MailFilter,
+        onProgress: suspend (MailSearchResult) -> Unit = {},
+    ): MailSearchResult {
         val id = accountId.value
         val credentials = id?.let { store.credentials(it) }
             ?: return MailSearchResult(emptyList(), complete = false)
@@ -708,21 +715,26 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 hasAttachment = f.hasAttachment,
             )
             if (query.isEmpty()) return MailSearchResult(emptyList(), complete = false)
+            val narrow = { result: MailSearchResult ->
+                if (!f.unread && f.tag == null) {
+                    result
+                } else {
+                    result.copy(
+                        emails = result.emails.filter { email ->
+                            (!f.unread || !email.isSeen) &&
+                                (f.tag == null || email.keywords[f.tag] == true)
+                        },
+                    )
+                }
+            }
             val raw = if (q.folderId == null) {
-                repo.search(credentials, query, SEARCH_LIMIT)
+                repo.searchProgressive(credentials, query, SEARCH_LIMIT) { partial ->
+                    onProgress(narrow(partial))
+                }
             } else {
                 repo.searchFolder(credentials, q.folderId, query, SEARCH_LIMIT)
             }
-            if (!f.unread && f.tag == null) {
-                raw
-            } else {
-                raw.copy(
-                    emails = raw.emails.filter { email ->
-                        (!f.unread || !email.isSeen) &&
-                            (f.tag == null || email.keywords[f.tag] == true)
-                    },
-                )
-            }
+            narrow(raw)
         } catch (c: CancellationException) {
             // The user kept typing. The replacement emission is already on its way.
             throw c
@@ -740,7 +752,12 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * error message over a list of real hits would be telling the user the answer they are reading
      * does not exist.
      */
-    private fun merged(q: SearchAsk, local: MailSearchResult, server: MailSearchResult): GridlinkSearchContent {
+    private fun merged(
+        q: SearchAsk,
+        local: MailSearchResult,
+        server: MailSearchResult,
+        searching: Boolean = false,
+    ): GridlinkSearchContent {
         // Local first so a hit both legs found keeps the local row, whose fields come from the
         // cache; then newest-first across the union, or a server hit from last year would sit above
         // a local hit from this morning inside the same day heading.
@@ -750,13 +767,13 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             .take(SEARCH_LIMIT)
         // Both legs must have run to the end for this to be a total. A good server answer does not
         // excuse a local index that fell over, and vice versa.
-        val complete = local.complete && server.complete && emails.size < SEARCH_LIMIT
+        val complete = !searching && local.complete && server.complete && emails.size < SEARCH_LIMIT
         return answer(
             q = q,
             emails = emails,
-            searching = false,
+            searching = searching,
             complete = complete,
-            failed = emails.isEmpty() && !complete,
+            failed = !searching && emails.isEmpty() && !complete,
         )
     }
 
