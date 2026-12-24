@@ -476,6 +476,16 @@ class ImapMailService(
         }
 
     /**
+     * List an account's folders on a dedicated short-lived connection, bypassing the per-account
+     * sync pool mutex so an interactive search on a never-synced account can discover its folder
+     * tree immediately without queuing behind a background folder sync.
+     */
+    suspend fun listMailboxesDedicated(credentials: AccountCredentials): List<MailboxEntity> =
+        withDedicatedSession(credentials) { session ->
+            imapMailboxEntities(credentials.id, session.listFolders(), ::rolePriority)
+        }
+
+    /**
      * Connect, list folders, and fetch the newest [limit] of the target folder.
      *
      * Selects a folder it has just listed, so it cannot be refused on its numbering — but it is
@@ -730,14 +740,47 @@ class ImapMailService(
         withSession(credentials) { it.deleteFolder(path) }
 
     /**
+     * Run [block] on a dedicated, short-lived IMAP connection that bypasses the per-account sync
+     * pool mutex, always closing the socket on exit. Used for interactive search so a 50-100+
+     * folder walk never sits blocked behind an in-flight background folder sync.
+     */
+    private suspend fun <T> withDedicatedSession(
+        credentials: AccountCredentials,
+        budgetMs: Int = 0,
+        block: (ImapSession) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val endpoint = credentials.imap ?: error("Account has no IMAP server configured.")
+        val serverConfig = config(endpoint, credentials)
+        val deadline = ImapBudget.deadline(budgetMs, System.currentTimeMillis())
+        val connectTimeout = ImapBudget.guarded(
+            ImapBudget.remaining(deadline, System.currentTimeMillis()),
+            ImapBudget.STALL_CONNECT_MS,
+        )
+        val session = imapClient.connect(serverConfig, connectTimeout)
+        try {
+            val readTimeout = ImapBudget.guarded(
+                ImapBudget.remaining(deadline, System.currentTimeMillis()),
+                ImapBudget.STALL_READ_MS,
+            )
+            session.withReadTimeout(readTimeout) { block(session) }
+        } finally {
+            runCatching { session.close() }
+        }
+    }
+
+    /**
      * Server-side structured search across [mailboxIds], newest first (entities not cached by
-     * the caller). One SELECT + UID SEARCH per folder on the single pooled connection, in the
-     * order given — the caller ranks the folders, so a per-account cap keeps the folders that
-     * matter rather than whichever the server listed first.
+     * the caller). Opens its own dedicated short-lived connection rather than waiting on the
+     * per-account sync pool mutex, then runs one SELECT + UID SEARCH per folder in the order
+     * given — the caller ranks the folders, so a per-account cap keeps the folders that matter
+     * rather than whichever the server listed first.
      *
      * Each hit is turned into an entity under THE FOLDER IT CAME FROM and this account's id: an
      * IMAP UID is meaningless outside its mailbox, and the cache id is `imap:account:folder:uid`.
      * A folder that fails is logged and skipped, never silently merged away.
+     *
+     * When [onFolderHits] is supplied, cumulative sorted top-[limit] entities are emitted after
+     * each folder that produces matches so callers can show partial results progressively.
      *
      * The result carries [ImapSearchHits.complete]: false when any folder's answer was not whole
      * — its attachment scan stopped on its cap with candidates left, OR it could not be searched
@@ -749,27 +792,31 @@ class ImapMailService(
         criteria: ImapSearchCriteria,
         requireAttachment: Boolean,
         limit: Int,
+        onFolderHits: ((List<EmailEntity>) -> Unit)? = null,
     ): ImapSearchHits {
         if (mailboxIds.isEmpty() || limit <= 0) return ImapSearchHits(emptyList(), complete = true)
         val command = buildImapSearch(criteria)
-        // The walk is blocking and holds this account's only connection; if the caller is gone
-        // (a new keystroke cancelled the search), stop between folders instead of making every
-        // later IMAP call wait behind it.
+        // Stop between folders if the caller is cancelled (e.g. a new keystroke replaced this search).
         val caller = currentCoroutineContext()[Job]
-        return withSession(credentials) { session ->
+        return withDedicatedSession(credentials) { session ->
+            val accumulated = mutableListOf<EmailEntity>()
             val folders = session.searchFolders(
                 mailboxIds,
                 command,
                 requireAttachment,
                 limit,
                 stillWanted = { caller?.isActive != false },
+                onFolderHits = { folderHits ->
+                    val mapped = folderHits.messages.map { it.toEntity(credentials.id, folderHits.mailbox) }
+                    accumulated += mapped
+                    onFolderHits?.invoke(accumulated.sortedByDescending { it.sortKey }.take(limit))
+                },
                 onFolderError = { mailbox, error ->
                     android.util.Log.w("ImapSearch", "search failed in $mailbox: ${error.message}")
                 },
             )
             ImapSearchHits(
-                messages = folders
-                    .flatMap { hits -> hits.messages.map { it.toEntity(credentials.id, hits.mailbox) } }
+                messages = accumulated
                     .sortedByDescending { it.sortKey }
                     .take(limit),
                 complete = folders.none { it.incomplete },

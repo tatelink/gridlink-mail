@@ -198,26 +198,49 @@ class DavClient internal constructor(
         credentials: DavCredentials,
         kind: DavKind,
     ): List<DavCollection> = withContext(Dispatchers.IO) {
-        val (homeUrl, principalUrl) = locateHome(baseUrl(serverUrl), credentials, kind)
-        val found = collections(homeUrl, credentials, kind)
+        val (homeUrls, principalUrl) = locateHomes(baseUrl(serverUrl), credentials, kind)
+        val seen = HashSet<String>()
+        val found = ArrayList<DavCollection>()
+        var homeFailure: DavException? = null
+        var anyHomeAnswered = false
+        for (homeUrl in homeUrls) {
+            val listed = try {
+                collections(homeUrl, credentials, kind)
+            } catch (e: DavException) {
+                if (e.code == HTTP_UNAUTHORIZED) throw e
+                if (homeFailure == null) homeFailure = e
+                continue
+            }
+            anyHomeAnswered = true
+            for (collection in listed) {
+                if (seen.add(normalizedCollectionKey(collection.url))) {
+                    found += collection
+                }
+            }
+        }
+        if (!anyHomeAnswered && homeFailure != null) throw homeFailure
         if (kind != DavKind.CALENDAR || principalUrl == null) return@withContext found
         val default = scheduleDefault(principalUrl, credentials) ?: return@withContext found
         found.map { if (sameCollection(it.url, default)) it.copy(isDefault = true) else it }
     }
 
     /**
-     * The home collection, and the principal when the server named one, from the first of
-     * [startingPoints] that leads there.
+     * All home collections (e.g. personal + shared/subscribed on Open-Xchange), and the principal
+     * when the server named one, from the first of [startingPoints] that leads there.
      *
      * A starting point that has nothing for us moves on to the next. A refused password does not:
      * the next address would refuse it too, and servers ban after a handful of those. When nothing
      * answers, the FIRST failure is the one reported, since it is about the address the user knows.
      */
-    private fun locateHome(base: HttpUrl, credentials: DavCredentials, kind: DavKind): Pair<HttpUrl, HttpUrl?> {
+    private fun locateHomes(
+        base: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+    ): Pair<List<HttpUrl>, HttpUrl?> {
         var firstFailure: DavException? = null
         for (start in startingPoints(base, kind)) {
             try {
-                return homeFrom(start, credentials, kind)
+                return homesFrom(start, credentials, kind)
             } catch (e: DavException) {
                 if (e.code == HTTP_UNAUTHORIZED) throw e
                 if (firstFailure == null) firstFailure = e
@@ -240,7 +263,11 @@ class DavClient internal constructor(
         return listOfNotNull(typed, base.resolve(kind.wellKnown), root).distinct()
     }
 
-    private fun homeFrom(start: HttpUrl, credentials: DavCredentials, kind: DavKind): Pair<HttpUrl, HttpUrl?> {
+    private fun homesFrom(
+        start: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+    ): Pair<List<HttpUrl>, HttpUrl?> {
         // Each hop below can be answered by the previous one: a server is allowed to hand back the
         // home set straight from /.well-known. Each step therefore checks before asking again,
         // rather than walking the full chain on principle.
@@ -258,8 +285,8 @@ class DavClient internal constructor(
         val principal = answer.responses
             .firstNotNullOfOrNull { it.prop(PropKey.CURRENT_USER_PRINCIPAL) }
             ?.let { resolve(answeredAt, it) }
-        answer.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
-            ?.let { return resolve(answeredAt, it) to principal }
+        val directHomes = resolveHomeUrls(answer, answeredAt, kind.homeSet)
+        if (directHomes.isNotEmpty()) return directHomes to principal
 
         if (principal != null) {
             val (principalAnswer, principalAt) = propfindTracked(
@@ -268,11 +295,21 @@ class DavClient internal constructor(
                 depth = 0,
                 props = listOf(kind.homeSet),
             )
-            principalAnswer.responses.firstNotNullOfOrNull { it.prop(kind.homeSet) }
-                ?.let { return resolve(principalAt, it) to principal }
+            val principalHomes = resolveHomeUrls(principalAnswer, principalAt, kind.homeSet)
+            if (principalHomes.isNotEmpty()) return principalHomes to principal
         }
         throw DavException("Server did not report a ${kind.name.lowercase()} home collection")
     }
+
+    private fun resolveHomeUrls(
+        result: MultiStatusResult,
+        base: HttpUrl,
+        homeSetKey: PropKey,
+    ): List<HttpUrl> = result.responses
+        .flatMap { it.props(homeSetKey) }
+        .filter { it.isNotBlank() }
+        .map { resolve(base, it) }
+        .distinctBy(::normalizedCollectionKey)
 
     /**
      * The calendar the server names as the account's default, or null when it names none.
@@ -319,6 +356,16 @@ class DavClient internal constructor(
             mine.encodedPath.trimEnd('/') == other.encodedPath.trimEnd('/')
     }
 
+    private fun normalizedCollectionKey(url: HttpUrl): String =
+        "${url.scheme.lowercase()}://${url.host.lowercase()}:${url.port}${url.encodedPath.trimEnd('/')}"
+
+    private fun normalizedCollectionKey(url: String): String =
+        url.toHttpUrlOrNull()?.let(::normalizedCollectionKey) ?: url.trimEnd('/')
+
+    private fun isTargetCollection(response: DavResponse, kind: DavKind): Boolean =
+        response.isType(kind.collectionType) ||
+            (kind == DavKind.CALENDAR && response.isType(SUBSCRIBED_CALENDAR_TYPE))
+
     /** List the collections directly inside [homeUrl]. */
     private suspend fun collections(
         homeUrl: HttpUrl,
@@ -336,7 +383,7 @@ class DavClient internal constructor(
             // The home collection itself comes back in a Depth:1 listing, as a plain
             // `<D:collection>` with no calendar/addressbook type. Without this filter the app
             // would sync the container as if it were a calendar and find nothing in it.
-            .filter { it.isType(kind.collectionType) }
+            .filter { isTargetCollection(it, kind) }
             .map { response ->
                 DavCollection(
                     url = resolve(homeUrl, response.href).toString(),
@@ -370,7 +417,8 @@ class DavClient internal constructor(
         val url = collectionUrl.toHttpUrlOrNull()
             ?: throw DavException("Bad collection URL: $collectionUrl")
         try {
-            read(url, credentials, kind, token, fullResync = token == null)
+            val initial = read(url, credentials, kind, token, fullResync = token == null)
+            reconcileSyncRead(url, credentials, kind, token, knownEtags, initial)
         } catch (e: DavException) {
             when {
                 // The REPORT itself was refused: this server does not implement sync-collection
@@ -382,7 +430,8 @@ class DavClient internal constructor(
                 // expected client behaviour, so it is handled here rather than surfaced as a
                 // failure the user could do nothing about.
                 token != null && (e.code == 403 || e.code == 409) -> try {
-                    read(url, credentials, kind, token = null, fullResync = true)
+                    val reset = read(url, credentials, kind, token = null, fullResync = true)
+                    reconcileSyncRead(url, credentials, kind, token = null, knownEtags = emptyMap(), reset)
                 } catch (retry: DavException) {
                     if (retry.code in SYNC_REPORT_REFUSALS) {
                         readByDiff(url, credentials, kind, knownEtags)
@@ -867,6 +916,7 @@ class DavClient internal constructor(
                 // a deleted resource, which is what its 4xx-shaped sibling statuses mean.
                 response.status?.contains(" 507") == true -> truncated = true
                 response.isRemoved -> removed += response.href
+                response.isType(COLLECTION_RESOURCE_TYPE) || samePath(url, response.href) -> Unit
                 else -> changed += DavItem(
                     href = response.href,
                     etag = response.prop(PropKey.GET_ETAG)?.trim('"', ' '),
@@ -883,6 +933,48 @@ class DavClient internal constructor(
             token = if (truncated) null else result.syncToken,
             fullResync = fullResync || truncated,
         )
+    }
+
+    /**
+     * Recover when a `sync-collection` 207 response omits item bodies or (on Open-Xchange virtual
+     * Birthdays and subscribed webcal feeds) returns 207 with 0 items on an initial sync instead
+     * of refusing the REPORT with 400/405/501.
+     */
+    private fun reconcileSyncRead(
+        url: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+        token: String?,
+        knownEtags: Map<String, String?>,
+        initial: DavSyncResult,
+    ): DavSyncResult {
+        val isFirstSync = token == null && knownEtags.isEmpty()
+        val missingBodies = initial.changed.any { it.data == null }
+        if (isFirstSync && (initial.changed.isEmpty() || missingBodies)) {
+            val fallback = readByDiff(url, credentials, kind, knownEtags)
+            return if (fallback.changed.isNotEmpty()) fallback else initial
+        }
+        if (!missingBodies) return initial
+        return initial.copy(changed = hydrateMissingBodies(url, credentials, kind, initial.changed))
+    }
+
+    private fun hydrateMissingBodies(
+        url: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+        items: List<DavItem>,
+    ): List<DavItem> {
+        val missing = items.filter { it.data == null }.map { it.href }
+        if (missing.isEmpty()) return items
+        val fetched = missing.chunked(MULTIGET_BATCH)
+            .flatMap { batch -> fetchBatch(url, credentials, kind, batch) }
+            .associateBy { it.href }
+        return items.map { item -> if (item.data != null) item else fetched[item.href] ?: item }
+    }
+
+    private fun samePath(collectionUrl: HttpUrl, href: String): Boolean {
+        val resolvedPath = runCatching { resolve(collectionUrl, href).encodedPath }.getOrDefault(href)
+        return resolvedPath.trimEnd('/').equals(collectionUrl.encodedPath.trimEnd('/'), ignoreCase = true)
     }
 
     /**
@@ -916,11 +1008,13 @@ class DavClient internal constructor(
         for (response in listing.responses) {
             // The listing names the collection itself and anything nested under it. Only plain
             // members are items; a collection in the listing has no card or event body to fetch.
-            if (response.isType(COLLECTION_RESOURCE_TYPE)) continue
+            if (response.isType(COLLECTION_RESOURCE_TYPE) || samePath(url, response.href)) continue
             onServer[response.href] = response.prop(PropKey.GET_ETAG)?.trim('"', ' ')
         }
         val removed = knownEtags.keys.filter { it !in onServer }
-        val toFetch = onServer.filter { (href, etag) -> knownEtags[href] != etag }.keys.toList()
+        val toFetch = onServer.filter { (href, etag) ->
+            href !in knownEtags || etag == null || knownEtags[href] != etag
+        }.keys.toList()
         val changed = ArrayList<DavItem>()
         for (batch in toFetch.chunked(MULTIGET_BATCH)) {
             changed += fetchBatch(url, credentials, kind, batch)
@@ -938,7 +1032,8 @@ class DavClient internal constructor(
      *
      * A server can implement multiget without sync-collection (it is the older mechanism), but
      * one that refuses this REPORT too (400, 405, 501) gets plain GETs for the batch instead.
-     * Any other failure is the sync's failure and propagates.
+     * If multiget answers 207 with null item bodies (seen on virtual/subscribed collections),
+     * missing bodies fall back to `getText` or a `calendar-query` REPORT.
      */
     private fun fetchBatch(
         url: HttpUrl,
@@ -948,7 +1043,8 @@ class DavClient internal constructor(
     ): List<DavItem> {
         val body = buildString {
             append("""<?xml version="1.0" encoding="utf-8"?>""")
-            append("""<${kind.prefix}:${kind.multigetElement} xmlns:D="DAV:" xmlns:${kind.prefix}="${kind.namespace}">""")
+            append("<${kind.prefix}:${kind.multigetElement} ")
+            append("""xmlns:D="DAV:" xmlns:${kind.prefix}="${kind.namespace}">""")
             append("<D:prop><D:getetag/><${kind.prefix}:${kind.dataElement}/></D:prop>")
             hrefs.forEach { append("<D:href>").append(it.xmlEscaped()).append("</D:href>") }
             append("</${kind.prefix}:${kind.multigetElement}>")
@@ -957,13 +1053,10 @@ class DavClient internal constructor(
             report(url, credentials, body)
         } catch (e: DavException) {
             if (e.code !in SYNC_REPORT_REFUSALS) throw e
-            return hrefs.map { href ->
-                val (data, headerEtag) = getText(resolve(url, href), credentials)
-                DavItem(href = href, etag = headerEtag, data = data)
-            }
+            return fetchIndividually(url, credentials, kind, hrefs)
         }
-        return result.responses
-            .filter { !it.isRemoved }
+        val parsed = result.responses
+            .filter { !it.isRemoved && !samePath(url, it.href) }
             .map { response ->
                 DavItem(
                     href = response.href,
@@ -971,6 +1064,75 @@ class DavClient internal constructor(
                     data = response.prop(kind.dataProp),
                 )
             }
+        if (parsed.none { it.data == null }) return parsed
+        return hydrateMultigetNulls(url, credentials, kind, parsed)
+    }
+
+    private fun fetchIndividually(
+        url: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+        hrefs: List<String>,
+    ): List<DavItem> {
+        var queriedFallback: Map<String, DavItem>? = null
+        return hrefs.mapNotNull { href ->
+            try {
+                val (data, headerEtag) = getText(resolve(url, href), credentials)
+                DavItem(href = href, etag = headerEtag, data = data)
+            } catch (e: DavException) {
+                if (kind != DavKind.CALENDAR) throw e
+                val queried = queriedFallback ?: queryAllCalendarItems(url, credentials).also { queriedFallback = it }
+                queried[href] ?: throw e
+            }
+        }
+    }
+
+    private fun hydrateMultigetNulls(
+        url: HttpUrl,
+        credentials: DavCredentials,
+        kind: DavKind,
+        items: List<DavItem>,
+    ): List<DavItem> {
+        var queriedFallback: Map<String, DavItem>? = null
+        return items.map { item ->
+            if (item.data != null) {
+                item
+            } else {
+                val viaGet = runCatching { getText(resolve(url, item.href), credentials) }.getOrNull()
+                if (viaGet != null) {
+                    DavItem(href = item.href, etag = viaGet.second ?: item.etag, data = viaGet.first)
+                } else if (kind == DavKind.CALENDAR) {
+                    val queried = queriedFallback
+                        ?: queryAllCalendarItems(url, credentials).also { queriedFallback = it }
+                    queried[item.href] ?: item
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    /** Fallback `calendar-query` REPORT fetching `<D:getetag/>` and `<C:calendar-data/>` for virtual feeds. */
+    private fun queryAllCalendarItems(url: HttpUrl, credentials: DavCredentials): Map<String, DavItem> {
+        val body = buildString {
+            append("""<?xml version="1.0" encoding="utf-8"?>""")
+            append("""<C:calendar-query xmlns:D="DAV:" xmlns:C="${DavKind.CALENDAR.namespace}">""")
+            append("<D:prop><D:getetag/><C:calendar-data/></D:prop>")
+            append("""<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>""")
+            append("</C:calendar-query>")
+        }
+        val result = runCatching { report(url, credentials, body) }.getOrNull() ?: return emptyMap()
+        return result.responses
+            .filter { !it.isRemoved && !it.isType(COLLECTION_RESOURCE_TYPE) && !samePath(url, it.href) }
+            .map { response ->
+                DavItem(
+                    href = response.href,
+                    etag = response.prop(PropKey.GET_ETAG)?.trim('"', ' '),
+                    data = response.prop(PropKey.CALENDAR_DATA),
+                )
+            }
+            .filter { it.data != null }
+            .associateBy { it.href }
     }
 
     /** GET one item's text and its etag, under the same redirect rules as every DAV call. */
@@ -1093,7 +1255,8 @@ class DavClient internal constructor(
     /** [request] re-addressed to [target] after a redirect with [code]. See [call]. */
     private fun redirectRequest(request: Request, target: HttpUrl, code: Int): Request {
         val builder = request.newBuilder().url(target)
-        val becomesGet = code == 303 || ((code == 301 || code == 302) && request.method == "POST")
+        val becomesGet = code == HTTP_SEE_OTHER ||
+            ((code == HTTP_MOVED_PERMANENTLY || code == HTTP_FOUND) && request.method == "POST")
         if (becomesGet) {
             builder.method("GET", null)
             builder.removeHeader("Content-Type")
@@ -1274,9 +1437,15 @@ class DavClient internal constructor(
         /** The first status of 300 or above inside a PROPPATCH multistatus, else null. */
         private val PROPSTAT_STATUS = Regex("""status>\s*HTTP/\d(?:\.\d)?\s+(\d{3})""")
 
+        private const val HTTP_MOVED_PERMANENTLY = 301
+        private const val HTTP_FOUND = 302
+        private const val HTTP_SEE_OTHER = 303
+        private const val HTTP_REFUSAL_FLOOR = 300
+        private val MOVE_UNSUPPORTED_CODES = setOf(403, 405, 501, 502)
+
         internal fun refusedPropstat(body: String): Int? = PROPSTAT_STATUS.findAll(body)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
-            .firstOrNull { it >= 300 }
+            .firstOrNull { it >= HTTP_REFUSAL_FLOOR }
 
         /**
          * The answers to a [move] that mean "this server does not move items between collections",
@@ -1284,7 +1453,7 @@ class DavClient internal constructor(
          * section 9.9.4, the destination is on another server or collection the server will not
          * write to) and Forbidden (the same, on servers that answer that way).
          */
-        fun moveUnsupported(code: Int?): Boolean = code in setOf(403, 405, 501, 502)
+        fun moveUnsupported(code: Int?): Boolean = code in MOVE_UNSUPPORTED_CODES
 
         /** Redirect hops [call] follows before handing the last response back unfollowed. */
         private const val MAX_REDIRECTS = 5
@@ -1304,9 +1473,11 @@ class DavClient internal constructor(
         /** A member of a listing that is itself a collection, as [DavResponse.resourceTypes] spells it. */
         private const val COLLECTION_RESOURCE_TYPE = "DAV:|collection"
 
-        /** Items per multiget REPORT in the fallback sync: large enough to matter, small enough that a refused or truncated batch costs little. */
-        private const val MULTIGET_BATCH = 50
+        /** Subscribed webcal feed resource type advertised by Open-Xchange, SabreDAV/Nextcloud, and CalendarServer. */
+        private const val SUBSCRIBED_CALENDAR_TYPE = "http://calendarserver.org/ns/|subscribed"
 
+        /** Items per multiget REPORT in the fallback sync. */
+        private const val MULTIGET_BATCH = 50
 
         /** The RFC 8607 §5.1 capability token, as it appears in a `DAV:` response header. */
         internal const val MANAGED_ATTACHMENTS_TOKEN = "calendar-managed-attachments"

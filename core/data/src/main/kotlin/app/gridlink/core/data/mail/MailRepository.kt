@@ -2481,42 +2481,25 @@ class MailRepository(
     }
 
     /** IMAP message open: fetch the raw source, parse the body, mark seen when [markRead]. */
-    private suspend fun openEmailImap(credentials: AccountCredentials, emailId: String, markRead: Boolean = true): Email {
-        val cached = emailDao.emailsByIds(credentials.id, listOf(emailId)).firstOrNull()?.toEmail()
-            ?: error("Message is not in the cache.")
-        val mailboxId = cached.mailboxId ?: error("Unknown mailbox for message.")
-        val uid = ImapMailService.uidOf(emailId) ?: error("Not an IMAP message.")
-        val raw = imap.fetchSource(credentials, mailboxId, uid)
-        val body = MimeParser.parseBody(raw)
-        // Refused before parsing: say so rather than render a blank message (the reader turns
-        // this into a translated sentence).
-        if (body.tooLarge) {
+    private suspend fun openEmailImap(
+        credentials: AccountCredentials,
+        emailId: String,
+        markRead: Boolean = true,
+    ): Email = loadImapEmail(
+        credentials = credentials,
+        emailId = emailId,
+        markRead = markRead,
+        imap = imap,
+        cachedLookup = { emailDao.emailsByIds(credentials.id, listOf(emailId)).firstOrNull()?.toEmail() },
+        markSeen = { setRead(credentials, emailId, seen = true) },
+        onTooLarge = { rawChars, maxChars ->
             throw ContentTooLargeException(
-                "Message source is ${raw.length} characters, over the ${MimeParser.MAX_BODY_CHARS} parse limit.",
-                bytes = raw.length.toLong(),
-                maxBytes = MimeParser.MAX_BODY_CHARS.toLong(),
+                "Message source is $rawChars characters, over the $maxChars parse limit.",
+                bytes = rawChars.toLong(),
+                maxBytes = maxChars.toLong(),
             )
-        }
-        if (markRead && !cached.isSeen) {
-            runCatching { setRead(credentials, emailId, seen = true) }
-        }
-        // The cache holds no threading headers; lift them from the source so a reply
-        // built from this email carries In-Reply-To/References.
-        return cached.withBody(body).copy(
-            messageId = headerIds(MimeParser.headerOf(raw, "Message-ID")),
-            references = headerIds(MimeParser.headerOf(raw, "References")),
-            // Lifted here for the same reason as the threading pair: the cache does not hold it, and
-            // an IMAP account is entitled to the same read-receipt prompt a JMAP one gets.
-            dispositionNotificationTo = MimeParser.headerOf(raw, "Disposition-Notification-To"),
-        )
-    }
-
-    /** The `<id@host>` tokens of a Message-ID/References header, brackets kept for re-emission. */
-    private fun headerIds(value: String?): List<String> {
-        if (value.isNullOrBlank()) return emptyList()
-        val bracketed = Regex("<[^<>]+>").findAll(value).map { it.value }.toList()
-        return bracketed.ifEmpty { value.trim().split(Regex("\\s+")).map { "<$it>" } }
-    }
+        },
+    )
 
     /** Attach a parsed [MimeBody] to a cached [Email] so the message view can render it. */
     private fun Email.withBody(body: MimeBody): Email {
@@ -2707,7 +2690,9 @@ class MailRepository(
     ): String {
         rawSourceCache.get(cryptoKey(credentials.id, emailId))?.let { return it }
         val raw = if (credentials.protocol == MailProtocol.IMAP) {
-            val mailboxId = emailDao.mailboxOf(credentials.id, emailId) ?: email.mailboxId
+            val mailboxId = emailDao.mailboxOf(credentials.id, emailId)
+                ?: email.mailboxId
+                ?: ImapMailService.mailboxOf(emailId)
                 ?: error("Unknown mailbox for message.")
             val uid = ImapMailService.uidOf(emailId) ?: error("Not an IMAP message.")
             imap.fetchSource(credentials, mailboxId, uid)
@@ -4418,6 +4403,7 @@ class MailRepository(
     suspend fun search(credentials: AccountCredentials, query: SearchQuery, limit: Int = 50): MailSearchResult {
         if (query.isEmpty()) return MailSearchResult(emptyList())
         if (credentials.protocol == MailProtocol.IMAP) {
+            ensureImapMailboxesCached(credentials)
             // Folders come from the cache, so "the whole account" really means "every folder the
             // drawer has heard of"; an account whose folders were never synced falls back to the
             // inbox rather than nothing.
@@ -4511,6 +4497,56 @@ class MailRepository(
             }.awaitAll()
         }
         return mergeAccountSearches(perAccount, limit)
+    }
+
+    /**
+     * Progressive whole-account search: on IMAP, emits cumulative [MailSearchResult] snapshots via
+     * [onProgress] after each folder that produces matches so a 50-100+ subfolder mailbox starts
+     * showing server hits immediately instead of waiting for the entire folder walk to finish.
+     */
+    suspend fun searchProgressive(
+        credentials: AccountCredentials,
+        query: SearchQuery,
+        limit: Int = 50,
+        onProgress: suspend (MailSearchResult) -> Unit,
+    ): MailSearchResult {
+        if (query.isEmpty()) return MailSearchResult(emptyList())
+        if (credentials.protocol != MailProtocol.IMAP) return search(credentials, query, limit)
+        ensureImapMailboxesCached(credentials)
+        val known = imapWholeAccountSearchFolders(
+            mailboxDao.searchOrder(credentials.id),
+            isGmail = isGmailHost(credentials.imap?.host),
+        )
+        val folders = known.ifEmpty { listOfNotNull(mailboxDao.idForRole(credentials.id, "inbox")) }
+        if (folders.isEmpty()) return MailSearchResult(emptyList(), complete = false)
+        val hits = runProgressiveImapSearch(
+            imap = imap,
+            credentials = credentials,
+            folders = folders,
+            criteria = query.toImapCriteria(),
+            requireAttachment = query.requiresLocalScan(),
+            limit = limit,
+            onProgress = onProgress,
+        )
+        return MailSearchResult(
+            emails = hits.messages.map { it.toEmail() },
+            complete = imapSearchComplete(known, hits.complete, hits.messages.size, limit),
+        )
+    }
+
+    /** Populate `mailboxDao` on a dedicated connection if an IMAP account's folder list was never synced. */
+    private suspend fun ensureImapMailboxesCached(credentials: AccountCredentials) {
+        if (mailboxDao.searchOrder(credentials.id).isNotEmpty()) return
+        try {
+            val mailboxes = imap.listMailboxesDedicated(credentials)
+            if (mailboxes.isNotEmpty()) {
+                mailboxDao.replaceAll(credentials.id, mailboxes)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            android.util.Log.w("MailSearch", "folder discovery before search failed: ${error.message}")
+        }
     }
 
     /**

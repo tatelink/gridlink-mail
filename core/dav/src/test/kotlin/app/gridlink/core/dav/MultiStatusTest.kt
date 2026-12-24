@@ -94,6 +94,33 @@ END:VCARD
     }
 
     @Test
+    fun `retains every href in a multi-valued Open-Xchange calendar-home-set`() {
+        val result = parse(
+            """
+            <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+              <D:response>
+                <D:href>/caldav/principals/users/42/</D:href>
+                <D:propstat><D:prop>
+                  <C:calendar-home-set>
+                    <D:href>/caldav/personal%40mailbox.org/</D:href>
+                    <D:href>/caldav/shared/</D:href>
+                    <D:href>/caldav/subscribed/</D:href>
+                  </C:calendar-home-set>
+                </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+              </D:response>
+            </D:multistatus>
+            """.trimIndent(),
+        )
+
+        val response = result.responses.single()
+        assertEquals("/caldav/personal@mailbox.org/", response.prop(PropKey.CALENDAR_HOME_SET))
+        assertEquals(
+            listOf("/caldav/personal@mailbox.org/", "/caldav/shared/", "/caldav/subscribed/"),
+            response.props(PropKey.CALENDAR_HOME_SET),
+        )
+    }
+
+    @Test
     fun `a collection level sync-token is a property, not the trailing token`() {
         val result = parse(
             """<D:multistatus xmlns:D="DAV:"><D:response><D:href>/c/</D:href><D:propstat><D:prop><D:sync-token>urn:stalwart:davsync:eed</D:sync-token></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>""",

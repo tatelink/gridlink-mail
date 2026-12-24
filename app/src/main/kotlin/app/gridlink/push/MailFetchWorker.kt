@@ -59,8 +59,8 @@ class MailFetchWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val up = container.unifiedPushManager
         up.reconcileDistributorPresence()
         // Moved off Instant: a UnifiedPush teardown that failed in [PushController.apply] (offline at
-        // the time) is retried here for EVERY such account, including "only when I open" ones this
-        // worker never polls, so the server stops waking the phone for them (Gemini review #2).
+        // the time) is retried here for EVERY such account — Periodic, On-open, and Manual alike,
+        // including accounts this worker never polls — so the server stops waking the phone for them.
         store.allCredentials()
             .filter { store.deliveryFor(it.id) != AccountDelivery.INSTANT }
             .filter { up.isActive(it.id) || up.isPending(it.id) }

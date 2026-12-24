@@ -147,9 +147,9 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
 
     fun account(id: String): StoredAccount? = store.account(id)
 
-    /** Whether this account is watched for new mail (the current account, or push-for-all is on).
+    /** Whether this account is watched in the background for new mail (Instant or Every 30 minutes).
      *  An unwatched account's notifications toggle is inert, so the UI greys it (issue A8). */
-    fun isWatched(id: String): Boolean = store.deliveryFor(id) != AccountDelivery.ON_OPEN
+    fun isWatched(id: String): Boolean = store.deliveryFor(id).isBackgroundWatched
 
     /** Whether anyone has chosen per account yet; before that, the 2.1.11 rule still applies. */
     fun perAccountDelivery(): Boolean = store.perAccountDelivery()
