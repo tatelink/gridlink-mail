@@ -466,6 +466,9 @@ interface EmailDao {
             "AND (:starred = 0 OR flagged = 1) " +
             "AND (:withAttachment = 0 OR hasAttachment = 1) " +
             "AND (:tagLike IS NULL OR keywordsJson LIKE :tagLike) " +
+            "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(fromName, '')), :fromQuery) > 0 " +
+            "OR INSTR(LOWER(COALESCE(fromEmail, '')), :fromQuery) > 0) " +
+            "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(recipientsJson, '')), :toQuery) > 0) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = emails.id " +
             "AND snoozed.accountId = emails.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
@@ -479,6 +482,8 @@ interface EmailDao {
         starred: Boolean,
         withAttachment: Boolean,
         tagLike: String?,
+        fromQuery: String? = null,
+        toQuery: String? = null,
     ): Flow<List<EmailEntity>>
 
     /**
@@ -520,6 +525,9 @@ interface EmailDao {
             "AND (:starred = 0 OR flagged = 1) " +
             "AND (:withAttachment = 0 OR hasAttachment = 1) " +
             "AND (:tagLike IS NULL OR keywordsJson LIKE :tagLike) " +
+            "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(fromName, '')), :fromQuery) > 0 " +
+            "OR INSTR(LOWER(COALESCE(fromEmail, '')), :fromQuery) > 0) " +
+            "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(recipientsJson, '')), :toQuery) > 0) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = emails.id " +
             "AND snoozed.accountId = emails.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
@@ -537,6 +545,9 @@ interface EmailDao {
             "AND (:starred = 0 OR e.flagged = 1) " +
             "AND (:withAttachment = 0 OR e.hasAttachment = 1) " +
             "AND (:tagLike IS NULL OR e.keywordsJson LIKE :tagLike) " +
+            "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(e.fromName, '')), :fromQuery) > 0 " +
+            "OR INSTR(LOWER(COALESCE(e.fromEmail, '')), :fromQuery) > 0) " +
+            "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(e.recipientsJson, '')), :toQuery) > 0) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = e.id " +
             "AND snoozed.accountId = e.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
@@ -550,6 +561,8 @@ interface EmailDao {
         starred: Boolean,
         withAttachment: Boolean,
         tagLike: String?,
+        fromQuery: String? = null,
+        toQuery: String? = null,
     ): Flow<List<ThreadWindowRow>>
 
     /**

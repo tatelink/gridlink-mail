@@ -1,5 +1,6 @@
 package app.gridlink.ui.gridlink
 
+import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
@@ -13,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AllInbox
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Brightness4
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DoneAll
@@ -44,10 +47,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -692,7 +699,14 @@ fun GridlinkMenuPanel(
             // mailbox, with a better subline and, unlike the tree row, landing on the mail list
             // instead of the folder screen. Two rows for one mailbox, disagreeing about where they
             // go, is worse than either alone.
-            MenuFolders(folders, hideInbox = unified != null, here, onSelectFolder, onManageFolders)
+            MenuFolders(
+                accountKey = account,
+                folders = folders,
+                hideInbox = unified != null,
+                here = here,
+                onSelectFolder = onSelectFolder,
+                onManageFolders = onManageFolders,
+            )
         }
 
         GridlinkSheetDivider()
@@ -736,6 +750,7 @@ fun GridlinkMenuPanel(
  */
 @Composable
 private fun MenuFolders(
+    accountKey: String,
     folders: List<GridlinkFolder>,
     hideInbox: Boolean,
     here: GridlinkHere,
@@ -745,8 +760,44 @@ private fun MenuFolders(
     // Nothing to manage and nothing to list. The group is drawn for the unified pair alone in this
     // state, and a lone "Manage folders" under it would offer a screen with no mailboxes on it.
     if (folders.isEmpty()) return
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences(DRAWER_FOLDERS_PREFS, Context.MODE_PRIVATE)
+    }
+    val prefKey = "$DRAWER_EXPANDED_KEY_PREFIX$accountKey"
+    var expandedIds by rememberSaveable(
+        accountKey,
+        saver = listSaver<MutableState<Set<String>>, String>(
+            save = { it.value.toList() },
+            restore = { mutableStateOf(it.toSet()) },
+        ),
+    ) {
+        val stored = prefs.getStringSet(prefKey, null)?.toSet().orEmpty()
+        mutableStateOf(stored)
+    }
+    val effectiveExpanded = remember(expandedIds, folders, here.folderId) {
+        drawerEffectiveExpandedIds(expandedIds, folders, here.folderId)
+    }
+    fun toggleBranch(folderId: String) {
+        val currentlyExpanded = folderId in effectiveExpanded
+        val next = if (currentlyExpanded) {
+            expandedIds - folderId
+        } else {
+            expandedIds + folderId
+        }
+        expandedIds = next
+        prefs.edit().putStringSet(prefKey, next).apply()
+    }
     folders.forEach { folder ->
-        MenuFolderRow(folder, depth = 0, hideInbox = hideInbox, here = here, onSelectFolder = onSelectFolder)
+        MenuFolderRow(
+            folder = folder,
+            depth = 0,
+            hideInbox = hideInbox,
+            here = here,
+            expandedIds = effectiveExpanded,
+            onToggleExpand = ::toggleBranch,
+            onSelectFolder = onSelectFolder,
+        )
     }
     GridlinkSheetAction(
         label = stringResource(R.string.gl_list_manage_folders),
@@ -757,6 +808,42 @@ private fun MenuFolders(
         // read as switched off.
         onClick = onManageFolders,
     )
+}
+
+private const val DRAWER_FOLDERS_PREFS = "gridlink_drawer_folders"
+private const val DRAWER_EXPANDED_KEY_PREFIX = "expanded:"
+private val FOLDER_CHEVRON_BUTTON_SIZE = 36.dp
+private val FOLDER_CHEVRON_ICON_SIZE = 18.dp
+
+/**
+ * [persisted] unioned with every ancestor of [openFolderId], so the mailbox currently on screen
+ * can never be hidden inside a collapsed parent branch.
+ */
+internal fun drawerEffectiveExpandedIds(
+    persisted: Set<String>,
+    folders: List<GridlinkFolder>,
+    openFolderId: String?,
+): Set<String> {
+    val ancestors = openFolderId?.let { folders.ancestorIds(it) }.orEmpty()
+    return if (ancestors.isEmpty()) persisted else persisted + ancestors
+}
+
+/** Whether [this] is hidden from the drawer's folder tree (Drafts, or Inbox under All inboxes). */
+internal fun GridlinkFolder.isDrawerSuppressed(hideInbox: Boolean): Boolean =
+    role == GridlinkFolderRole.DRAFTS || (hideInbox && role == GridlinkFolderRole.INBOX)
+
+/** Whether [this] has at least one descendant that actually renders in the drawer. */
+internal fun GridlinkFolder.hasVisibleDrawerChildren(hideInbox: Boolean = false): Boolean =
+    children.any { !it.isDrawerSuppressed(hideInbox) || it.hasVisibleDrawerChildren(hideInbox) }
+
+/**
+ * Unread count shown on [this] when its branch is collapsed: its own unread count plus the unread
+ * counts of all non-suppressed descendants, so unread mail inside `Work/2026/12` still badges
+ * `Work` while collapsed.
+ */
+internal fun GridlinkFolder.totalUnreadWhenCollapsed(): Int {
+    val own = if (role == GridlinkFolderRole.DRAFTS) 0 else unread
+    return own + children.sumOf { it.totalUnreadWhenCollapsed() }
 }
 
 /**
@@ -854,37 +941,100 @@ private fun MenuUnifiedRows(
     )
 }
 
-/** One mailbox and everything under it. Recursive, so the indent is the depth and nothing tracks it. */
+/** One mailbox and its collapsible branch. Tapping the row opens it; the chevron toggles children. */
 @Composable
 private fun MenuFolderRow(
     folder: GridlinkFolder,
     depth: Int,
     hideInbox: Boolean,
     here: GridlinkHere,
+    expandedIds: Set<String>,
+    onToggleExpand: (String) -> Unit,
     onSelectFolder: (GridlinkFolder) -> Unit,
 ) {
-    val suppressed = folder.role == GridlinkFolderRole.DRAFTS ||
-        (hideInbox && folder.role == GridlinkFolderRole.INBOX)
+    val colors = GridlinkTheme.colors
+    val suppressed = folder.isDrawerSuppressed(hideInbox)
+    val hasChildren = folder.hasVisibleDrawerChildren(hideInbox)
+    val expanded = suppressed || folder.id in expandedIds
     if (!suppressed) {
+        val shownUnread = if (hasChildren && !expanded) {
+            folder.totalUnreadWhenCollapsed()
+        } else {
+            folder.unread
+        }
+        val showTrailing = shownUnread > 0 || hasChildren
         GridlinkSheetAction(
             label = folder.name,
             icon = folder.role.icon(),
-            // Counted, never a bare dot, for [MenuRow]'s reason: a number is a fact and a dot is a
-            // question. Absent at zero rather than "0 unread", which is a claim nobody asked for.
-            // On the right as a number, the way every mail app lists a folder, rather than a line
-            // under the name that made the counted rows taller than the rest.
-            trailing = folder.unread.takeIf { it > 0 }?.let { n -> { UnreadCount(n) } },
+            trailing = if (!showTrailing) {
+                null
+            } else {
+                {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8),
+                    ) {
+                        if (shownUnread > 0) {
+                            UnreadCount(shownUnread)
+                        }
+                        if (hasChildren) {
+                            Box(
+                                modifier = Modifier
+                                    .size(FOLDER_CHEVRON_BUTTON_SIZE)
+                                    .clip(CircleShape)
+                                    .background(
+                                        colors.surface.copy(alpha = MODE_TRACK_FILL_ALPHA),
+                                        CircleShape,
+                                    )
+                                    .border(
+                                        width = GridlinkDimens.hairline,
+                                        color = colors.surfaceBorder.copy(alpha = MODE_TRACK_EDGE_ALPHA),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable(role = Role.Button) { onToggleExpand(folder.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (expanded) {
+                                        Icons.Outlined.ExpandMore
+                                    } else {
+                                        Icons.Outlined.ChevronRight
+                                    },
+                                    contentDescription = stringResource(
+                                        if (expanded) {
+                                            R.string.gl_thread_folder_collapse
+                                        } else {
+                                            R.string.gl_thread_folder_expand
+                                        },
+                                    ),
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(FOLDER_CHEVRON_ICON_SIZE),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             onClick = { onSelectFolder(folder) },
             indent = FOLDER_INDENT * depth,
             highlighted = folder.id == here.folderId ||
                 (here.inbox && !hideInbox && folder.role == GridlinkFolderRole.INBOX),
         )
     }
-    folder.children.forEach { child ->
-        // 🔴 The children of a filtered-out Drafts still draw, at the depth Drafts would have given
-        // them. A server that nests mailboxes under the drafts role is unusual and not forbidden,
-        // and silently dropping a whole branch is not something a drawer may do.
-        MenuFolderRow(child, depth = depth + 1, hideInbox = hideInbox, here = here, onSelectFolder = onSelectFolder)
+    if (expanded) {
+        folder.children.forEach { child ->
+            // 🔴 The children of a filtered-out Drafts or Inbox still draw, at the depth their
+            // parent would have given them.
+            MenuFolderRow(
+                folder = child,
+                depth = depth + 1,
+                hideInbox = hideInbox,
+                here = here,
+                expandedIds = expandedIds,
+                onToggleExpand = onToggleExpand,
+                onSelectFolder = onSelectFolder,
+            )
+        }
     }
 }
 

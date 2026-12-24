@@ -649,6 +649,7 @@ fun GridlinkDetailActionItem(
             tint = colors.textPrimary,
             modifier = Modifier.size(20.dp),
         )
+        val maxSize = GridlinkType.toolbarLabel.fontSize
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
@@ -656,7 +657,7 @@ fun GridlinkDetailActionItem(
             maxLines = 1,
             // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
             // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
-            autoSize = TextAutoSize.StepBased(PILL_LABEL_MIN, GridlinkType.toolbarLabel.fontSize, 0.5.sp),
+            autoSize = TextAutoSize.StepBased(gridlinkPillLabelMinSp(maxSize), maxSize, 0.5.sp),
             softWrap = false,
             // The Column centred it before; now that the Text owns the whole slot, it centres itself.
             textAlign = TextAlign.Center,
@@ -722,12 +723,18 @@ fun GridlinkDetailAccentButton(
             tint = onAccent,
             modifier = Modifier.size(20.dp),
         )
+        val maxSize = GridlinkType.toolbarLabel.fontSize
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
             color = onAccent,
+            textAlign = TextAlign.Center,
             maxLines = 1,
-            modifier = Modifier.padding(top = 2.dp),
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            autoSize = TextAutoSize.StepBased(gridlinkPillLabelMinSp(maxSize), maxSize, 0.5.sp),
+            // Inset for the narrower ~52dp chord near the bottom of the 64dp circle (#46).
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = 2.dp),
         )
     }
 }

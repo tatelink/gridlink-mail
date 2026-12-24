@@ -915,6 +915,8 @@ fun GridlinkRoot(
      * does search everything.
      */
     onSearchQuery: (query: String, folderId: String?) -> Unit = { _, _ -> },
+    /** Reports whether the inbox search bar is expanded, so address-only filters can search too. */
+    onSearchOpenChange: (Boolean) -> Unit = {},
     /**
      * A conversation row's count pill was tapped: unfold that thread, or fold it back.
      *
@@ -1171,7 +1173,10 @@ fun GridlinkRoot(
     // used to be parameters of this function, which meant a gallery launch that asked for the sheet
     // put every subsequently opened composer on the sheet too, including the one the compose button
     // opens. See [GridlinkComposeRequest].
-    var composing by remember(initialCompose) { mutableStateOf(initialCompose) }
+    // Activity/NavBackStackEntry-scoped ViewModel + SavedStateHandle session so folding, unfolding,
+    // or rotating the device keeps the composer open with every live edit intact.
+    val composeSession = rememberGridlinkComposeSession(initialCompose)
+    val composing = composeSession.composing
 
     // The Scheduled overlay, opened from the drawer. Saveable where `composing` is not, because it
     // is one boolean: surviving the fold costs nothing here, and losing the screen at the hinge
@@ -1245,7 +1250,7 @@ fun GridlinkRoot(
         sendError = null
         undoNonce += 1
         undoing = GridlinkUndoSend(request, undoNonce)
-        composing = null
+        composeSession.clear()
 
         pending.reset()
         scope.launch {
@@ -1254,7 +1259,7 @@ fun GridlinkRoot(
                 // bar down and put the draft back with the reason on it: leaving a countdown running
                 // over a message that was never queued is the exact lie this change exists to remove.
                 undoing = null
-                composing = request
+                composeSession.open(request)
                 sendError = failure.message ?: queueFailed
                 return@launch
             }
@@ -1278,12 +1283,12 @@ fun GridlinkRoot(
             return
         }
         sendError = null
-        composing = null
+        composeSession.clear()
         scope.launch {
             runCatching { sender.schedule(request, sendAtMillis) }.onFailure { failure ->
                 // The row never landed, so nothing will be sent. Reopen with the reason rather
                 // than letting the draft evaporate along with the promise to deliver it.
-                composing = request
+                composeSession.open(request)
                 sendError = failure.message ?: scheduleFailed
             }
         }
@@ -2146,7 +2151,7 @@ fun GridlinkRoot(
                             },
                         )
                     }
-                    composing = GridlinkComposeRequest(draft = ready)
+                    composeSession.open(GridlinkComposeRequest(draft = ready))
                     onEditDraft(null)
                 }
             }
@@ -2197,17 +2202,19 @@ fun GridlinkRoot(
                         }
                     }
                     is GridlinkOpenRequest.Compose -> {
-                        composing = GridlinkComposeRequest(
-                            draft = request.draft,
-                            // Land on the first field the caller did NOT fill. A `mailto:` names its
-                            // recipient, so opening focused on TO would ask the user to retype what
-                            // the link already said; a share carries a subject and a body and no
-                            // address at all, and that is the one case where TO is the empty field.
-                            focus = when {
-                                request.draft.recipients.isEmpty() -> GridlinkComposeField.TO
-                                request.draft.subject.isBlank() -> GridlinkComposeField.SUBJECT
-                                else -> GridlinkComposeField.BODY
-                            },
+                        composeSession.open(
+                            GridlinkComposeRequest(
+                                draft = request.draft,
+                                // Land on the first field the caller did NOT fill. A `mailto:` names its
+                                // recipient, so opening focused on TO would ask the user to retype what
+                                // the link already said; a share carries a subject and a body and no
+                                // address at all, and that is the one case where TO is the empty field.
+                                focus = when {
+                                    request.draft.recipients.isEmpty() -> GridlinkComposeField.TO
+                                    request.draft.subject.isBlank() -> GridlinkComposeField.SUBJECT
+                                    else -> GridlinkComposeField.BODY
+                                },
+                            ),
                         )
                         onOpenRequestConsumed()
                     }
@@ -2361,15 +2368,17 @@ fun GridlinkRoot(
                             )
                             val load = onLoadReplyOriginal
                             if (load == null) {
-                                composing = rowBuilt
+                                composeSession.open(rowBuilt)
                             } else {
                                 scope.launch {
-                                    composing = runCatching { load(message.id) }.fold(
-                                        onSuccess = { gridlinkAddressedReply(rowBuilt, it, all) },
-                                        onFailure = {
-                                            if (all) sendError = replyAllFallback
-                                            rowBuilt
-                                        },
+                                    composeSession.open(
+                                        runCatching { load(message.id) }.fold(
+                                            onSuccess = { gridlinkAddressedReply(rowBuilt, it, all) },
+                                            onFailure = {
+                                                if (all) sendError = replyAllFallback
+                                                rowBuilt
+                                            },
+                                        ),
                                     )
                                 }
                             }
@@ -2397,19 +2406,21 @@ fun GridlinkRoot(
                                     fromChoices,
                                 )
                             if (attacher == null || message.attachments.isEmpty()) {
-                                composing = forwardRequest()
+                                composeSession.open(forwardRequest())
                             } else {
                                 scope.launch {
-                                    composing = runCatching { attacher.adopt(message.id) }.fold(
-                                        onSuccess = { forwardRequest(it) },
-                                        onFailure = { failure ->
-                                            // Forwarded WITHOUT the files, and said so. The message
-                                            // is still worth sending, and a chip with nothing behind
-                                            // it would only block the send a second time.
-                                            sendError = failure.message
-                                                ?: forwardAttachFailed
-                                            forwardRequest()
-                                        },
+                                    composeSession.open(
+                                        runCatching { attacher.adopt(message.id) }.fold(
+                                            onSuccess = { forwardRequest(it) },
+                                            onFailure = { failure ->
+                                                // Forwarded WITHOUT the files, and said so. The message
+                                                // is still worth sending, and a chip with nothing behind
+                                                // it would only block the send a second time.
+                                                sendError = failure.message
+                                                    ?: forwardAttachFailed
+                                                forwardRequest()
+                                            },
+                                        ),
                                     )
                                 }
                             }
@@ -2504,9 +2515,11 @@ fun GridlinkRoot(
                                 // the message now would clear the screen behind a request they may
                                 // still abandon. The composer's own send is what completes this.
                                 method.mailto != null ->
-                                    composing = gridlinkSentFromOwner(
-                                        gridlinkUnsubscribeDraft(context, message, method.mailto),
-                                        message.id,
+                                    composeSession.open(
+                                        gridlinkSentFromOwner(
+                                            gridlinkUnsubscribeDraft(context, message, method.mailto),
+                                            message.id,
+                                        ),
                                     )
 
                                 // Unreachable: a [GridlinkUnsubscribe] exists only when it carries
@@ -2601,7 +2614,7 @@ fun GridlinkRoot(
                             // the reading pane does when you tap a different row.
                             if (!twoPane) scope.launch { progress.snapTo(1f) }
                         },
-                        onWrite = { composing = gridlinkWriteTo(context, it) },
+                        onWrite = { composeSession.open(gridlinkWriteTo(context, it)) },
                         // The card, not its id: the form seeds from what was on screen when Edit
                         // was tapped, and must not chase a book a sync could reshape mid-edit.
                         onEdit = { editingContact = it },
@@ -2826,7 +2839,7 @@ fun GridlinkRoot(
                             onSelectDestination = { destination = it },
                             mail = mail,
                             onAction = onMailAction,
-                            onCompose = { composing = GridlinkComposeRequest.Fresh },
+                            onCompose = { composeSession.open(GridlinkComposeRequest.Fresh) },
                             sidePane = readingPane,
                             // Only in two panes. In one, the row that would be marked is underneath a
                             // full-screen thread, and it would be marked for the benefit of nobody.
@@ -2862,6 +2875,7 @@ fun GridlinkRoot(
                             onSelectedIdsChange = { selectedIds = it },
                             initialSearchExpanded = initialSearchExpanded,
                             onSearchQuery = onSearchQuery,
+                            onSearchOpenChange = onSearchOpenChange,
                             onToggleThread = onToggleThread,
                             onFilter = onFilter,
                             initialFilter = initialFilter,
@@ -2909,7 +2923,7 @@ fun GridlinkRoot(
                                         destination = picked
                                     }
                                 },
-                                onCompose = { composing = GridlinkComposeRequest.Fresh },
+                                onCompose = { composeSession.open(GridlinkComposeRequest.Fresh) },
                                 sidePane = readingPane,
                                 // Same rule as every other list: only in two panes, or the marked
                                 // row sits under a full-screen thread and just looks stuck.
@@ -2929,32 +2943,34 @@ fun GridlinkRoot(
                                 onOpenMessage = { message ->
                                     if (openFolder.role == GridlinkFolderRole.DRAFTS) {
                                         if (folders == null) {
-                                            composing = GridlinkComposeRequest(
-                                                draft = GridlinkComposeDraft(
-                                                    title = sampleDraftTitle,
-                                                    // The recipient the row itself just named. Left
-                                                    // empty, the composer would open on a blank To
-                                                    // field one tap after a line reading "To Brightmar
-                                                    // Regional", which is the app contradicting
-                                                    // itself inside one gesture. The address book
-                                                    // wins where it knows them.
-                                                    recipients = message.sentTo?.let { to ->
-                                                        listOfNotNull(
-                                                            GridlinkSampleContacts
-                                                                .forSender(to.name, to.domain)
-                                                                ?: gridlinkTypedRecipient(to.address),
-                                                        )
-                                                    }.orEmpty(),
-                                                    recipientQuery = "",
-                                                    subject = message.subject,
-                                                    // Fixture bodies are HTML by construction and
-                                                    // the composer is a plain-text field, so flatten.
-                                                    body = HtmlCompat.fromHtml(
-                                                        message.body,
-                                                        HtmlCompat.FROM_HTML_MODE_COMPACT,
-                                                    ).toString().trim(),
-                                                    quoted = null,
-                                                    attachments = emptyList(),
+                                            composeSession.open(
+                                                GridlinkComposeRequest(
+                                                    draft = GridlinkComposeDraft(
+                                                        title = sampleDraftTitle,
+                                                        // The recipient the row itself just named. Left
+                                                        // empty, the composer would open on a blank To
+                                                        // field one tap after a line reading "To Brightmar
+                                                        // Regional", which is the app contradicting
+                                                        // itself inside one gesture. The address book
+                                                        // wins where it knows them.
+                                                        recipients = message.sentTo?.let { to ->
+                                                            listOfNotNull(
+                                                                GridlinkSampleContacts
+                                                                    .forSender(to.name, to.domain)
+                                                                    ?: gridlinkTypedRecipient(to.address),
+                                                            )
+                                                        }.orEmpty(),
+                                                        recipientQuery = "",
+                                                        subject = message.subject,
+                                                        // Fixture bodies are HTML by construction and
+                                                        // the composer is a plain-text field, so flatten.
+                                                        body = HtmlCompat.fromHtml(
+                                                            message.body,
+                                                            HtmlCompat.FROM_HTML_MODE_COMPACT,
+                                                        ).toString().trim(),
+                                                        quoted = null,
+                                                        attachments = emptyList(),
+                                                    ),
                                                 ),
                                             )
                                         } else {
@@ -3018,7 +3034,7 @@ fun GridlinkRoot(
                                 // uses, so without this a signed-in user opens the tab on a tree that is
                                 // entirely collapsed and has to expand the inbox by hand every time.
                                 initiallyExpanded = folderInitiallyExpanded,
-                                onCompose = { composing = GridlinkComposeRequest.Fresh },
+                                onCompose = { composeSession.open(GridlinkComposeRequest.Fresh) },
                                 initialActionFolderId = initialFolderActionId,
                                 initialStage = initialFolderStage,
                                 initialCreateUnder = initialCreateUnder,
@@ -3422,7 +3438,7 @@ fun GridlinkRoot(
                         // a reopened composer showing why a previous send failed would be reporting
                         // history. A close that hands back null changed nothing worth saving.
                         onClose = { outcome ->
-                            composing = null
+                            composeSession.clear()
                             sendError = null
                             if (outcome != null) {
                                 scope.launch {
@@ -3431,7 +3447,7 @@ fun GridlinkRoot(
                                         // must not be silent: reopen with the text still there and
                                         // the reason on it, rather than letting "closed" stand in
                                         // for "kept".
-                                        composing = outcome
+                                        composeSession.open(outcome)
                                         sendError = failure.message
                                             ?: draftSaveFailed
                                     }
@@ -3441,13 +3457,14 @@ fun GridlinkRoot(
                         // Lambdas, not `::sendWithUndo`: see GridlinkMessageListScreen's
                         // onSelectionAction for why a local-function reference goes stale.
                         onSend = { sendWithUndo(it) },
-                        onSchedule = { request, millis -> scheduleSend(request, millis) },
+                        onSchedule = { scheduledReq, millis -> scheduleSend(scheduledReq, millis) },
                         draft = request.draft,
                         initialFocus = request.focus,
                         initiallyScheduling = request.scheduling,
                         error = sendError,
                         attacher = attacher,
                         fromChoices = fromChoices,
+                        session = composeSession,
                     )
                 }
 
@@ -3481,7 +3498,7 @@ fun GridlinkRoot(
                         send = send,
                         onUndo = {
                             undoing = null
-                            composing = send.request
+                            composeSession.open(send.request)
                             // 🔴 Take the queued row back out. The bar closing is not what stops the
                             // message any more: the outbox is holding a real row with a real worker
                             // armed behind it, and without this the composer would reopen with the

@@ -2,6 +2,11 @@ package app.gridlink.ui.gridlink
 
 import android.content.Context
 import android.text.format.DateFormat
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -56,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +84,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -91,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import app.gridlink.GridlinkApplication
 import app.gridlink.R
 import app.gridlink.appLocale
@@ -213,8 +221,18 @@ fun GridlinkComposeScreen(
      * single address, which has nothing to choose. See [gridlinkFromHasChoice].
      */
     fromChoices: List<GridlinkFromAccount> = emptyList(),
+    /**
+     * Activity/navigation-scoped session holder so folding, unfolding, or rotating the device
+     * preserves the open composer and every live edit across `MainActivity` recreation.
+     */
+    session: GridlinkComposeSession? = null,
 ) {
     val colors = GridlinkTheme.colors
+    val activeSession = session ?: rememberGridlinkComposeSession()
+    val initialEdits = remember(activeSession, activeSession.sessionNonce, draft) {
+        activeSession.ensureOpenFor(draft, initialFocus, initiallyScheduling)
+    }
+    val sessionKey = activeSession.sessionNonce
     // 🔴 Both null in the gallery, and both call sites treat null as "seed nothing". The harness
     // runs this composable outside [GridlinkApplication], so reaching for the container there is a
     // crash rather than a missing signature. `applicationContext as? GridlinkApplication` is the
@@ -226,26 +244,35 @@ fun GridlinkComposeScreen(
     val signatureStore = container?.accountStore
     val settingsStore = container?.settingsRepository
     val mailRepository = container?.mailRepository
-    var focused by remember(draft) { mutableStateOf(initialFocus) }
-    var recipients by remember(draft) { mutableStateOf(draft.recipients) }
+    var focused by remember(sessionKey, draft) { mutableStateOf(initialEdits.focused) }
+    var recipients by remember(sessionKey, draft) { mutableStateOf(initialEdits.recipients) }
     // CC arrives filled only from a reply-all or a resumed draft, and can only be trimmed here.
-    var cc by remember(draft) { mutableStateOf(draft.cc) }
-    var attachments by remember(draft) { mutableStateOf(draft.attachments) }
-    var scheduling by remember(draft) { mutableStateOf(initiallyScheduling) }
+    var cc by remember(sessionKey, draft) { mutableStateOf(initialEdits.cc) }
+    var attachments by remember(sessionKey, draft) { mutableStateOf(initialEdits.attachments) }
+    var scheduling by remember(sessionKey, draft) { mutableStateOf(initialEdits.scheduling) }
     // Who this goes out as. The draft's own value until the user picks, so an untouched From never
     // reads as an edit; [sending] is what it resolves to against the live account list.
-    var from by remember(draft) { mutableStateOf(draft.from) }
-    var pickingFrom by remember(draft) { mutableStateOf(false) }
+    var from by remember(sessionKey, draft) { mutableStateOf(initialEdits.from) }
+    var pickingFrom by remember(sessionKey, draft) { mutableStateOf(false) }
     val sending = gridlinkResolveFrom(from, fromChoices)
     // The signature text the composer appended, so changing From can swap it for the new identity's
     // instead of leaving the old one under a message that now comes from someone else.
-    var seededSignature by remember(draft) { mutableStateOf<String?>(null) }
+    var seededSignature by remember(sessionKey, draft) { mutableStateOf(initialEdits.seededSignature) }
+    var signatureEvaluated by remember(sessionKey, draft) { mutableStateOf(initialEdits.signatureEvaluated) }
+    var omitHtmlSignature by remember(sessionKey, draft) { mutableStateOf(initialEdits.omitHtmlSignature) }
+    val sigOnReplies by (settingsStore?.signatureOnReplies ?: flowOf(false))
+        .collectAsState(initial = false)
+    val sigDelimiter by (settingsStore?.signatureDelimiter ?: flowOf(true))
+        .collectAsState(initial = true)
+    val fallbackSignatureHtml = remember(signatureStore) {
+        signatureStore?.defaultIdentity(null)?.withSplitSignature()?.signatureHtml.orEmpty()
+    }
 
     // The custom half of Send Later: "Pick a time" walks a date sheet and then a time sheet. Two
     // states rather than one enum because the second carries the first's answer, and back walks the
     // pair in reverse — time picker returns to the date, date returns to the presets.
-    var schedulePickingDate by remember(draft) { mutableStateOf(false) }
-    var scheduleDate by remember(draft) { mutableStateOf<LocalDate?>(null) }
+    var schedulePickingDate by remember(sessionKey, draft) { mutableStateOf(false) }
+    var scheduleDate by remember(sessionKey, draft) { mutableStateOf<LocalDate?>(null) }
 
     // 🔴 [TextFieldValue] and not String, for all three. A String-valued field re-derives its
     // selection on every recomposition, and every one of these is recomposed by something other
@@ -254,41 +281,101 @@ fun GridlinkComposeScreen(
     // which is the classic Compose text bug and is invisible until someone edits the MIDDLE of a
     // subject. Seeded with the caret after the seeded text rather than before it, so a reply opens
     // ready to type instead of ready to type in front of its own subject line.
-    var query by remember(draft) {
-        mutableStateOf(draft.recipientQuery.let { TextFieldValue(it, TextRange(it.length)) })
+    var query by remember(sessionKey, draft) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialEdits.toInput,
+                selection = TextRange(initialEdits.toSelectionStart, initialEdits.toSelectionEnd),
+            ),
+        )
     }
-    var subject by remember(draft) {
-        mutableStateOf(draft.subject.let { TextFieldValue(it, TextRange(it.length)) })
+    var subject by remember(sessionKey, draft) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialEdits.subject,
+                selection = TextRange(initialEdits.subjectSelectionStart, initialEdits.subjectSelectionEnd),
+            ),
+        )
     }
-    var body by remember(draft) {
-        mutableStateOf(draft.body.let { TextFieldValue(it, TextRange(it.length)) })
+    var body by remember(sessionKey, draft) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialEdits.bodyText,
+                selection = TextRange(initialEdits.bodySelectionStart, initialEdits.bodySelectionEnd),
+            ),
+        )
     }
 
     // The body's marks, beside the body's text rather than inside it. See [GridlinkFormatting.kt]
     // for why they are not a rich-text field: the text stays a String, and a message written by
     // someone who never opens the toolbar is byte-for-byte the message this composer sent before
     // the toolbar existed.
-    var bodySpans by remember(draft) { mutableStateOf(draft.bodySpans) }
+    var bodySpans by remember(sessionKey, draft) { mutableStateOf(initialEdits.bodySpans) }
 
     // What the toolbar was told to do to characters that do not exist yet. A bold tap with nothing
     // selected cannot mark anything; it is a promise about the next keystroke, kept by
     // [applyPendingMarks] and abandoned the moment the caret moves somewhere else.
-    var pendingMarks by remember(draft) { mutableStateOf(emptyMap<GridlinkMark, Boolean>()) }
-    var linking by remember(draft) { mutableStateOf(false) }
+    var pendingMarks by remember(sessionKey, draft) { mutableStateOf(emptyMap<GridlinkMark, Boolean>()) }
+    var linking by remember(sessionKey, draft) { mutableStateOf(false) }
 
     // The pictures in the body (support 12-17-2026, see GridlinkPictures.kt). Kept beside the text
     // like the marks: the n-th picture character in [body] is the n-th entry here.
-    var pictures by remember(draft) { mutableStateOf(draft.pictures) }
+    var pictures by remember(sessionKey, draft) { mutableStateOf(initialEdits.pictures) }
     // The picture with the blue outline, whose sizes the bottom row shows; its Content-ID.
-    var selectedPicture by remember(draft) { mutableStateOf<String?>(null) }
-    var pictureMenu by remember(draft) { mutableStateOf<String?>(null) }
-    var describingPicture by remember(draft) { mutableStateOf<String?>(null) }
-    var replacingPicture by remember(draft) { mutableStateOf<String?>(null) }
+    var selectedPicture by remember(sessionKey, draft) { mutableStateOf<String?>(null) }
+    var pictureMenu by remember(sessionKey, draft) { mutableStateOf<String?>(null) }
+    var describingPicture by remember(sessionKey, draft) { mutableStateOf<String?>(null) }
+    var replacingPicture by remember(sessionKey, draft) { mutableStateOf<String?>(null) }
     // What the body was before a picture was removed, for "Picture removed · Undo".
-    var pictureUndo by remember(draft) { mutableStateOf<GridlinkPictureUndo?>(null) }
+    var pictureUndo by remember(sessionKey, draft) { mutableStateOf<GridlinkPictureUndo?>(null) }
     // The width of the message's text column in pixels, which every picture's size is a share of.
     var bodyColumnPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
+
+    SideEffect {
+        activeSession.updateEdits(
+            LiveComposeEdits(
+                sessionNonce = sessionKey,
+                from = from,
+                recipients = recipients,
+                toInput = query.text,
+                toSelectionStart = query.selection.start,
+                toSelectionEnd = query.selection.end,
+                cc = cc,
+                ccBccOpen = cc.isNotEmpty(),
+                subject = subject.text,
+                subjectSelectionStart = subject.selection.start,
+                subjectSelectionEnd = subject.selection.end,
+                bodyText = body.text,
+                bodySelectionStart = body.selection.start,
+                bodySelectionEnd = body.selection.end,
+                bodySpans = bodySpans,
+                pictures = pictures,
+                attachments = attachments,
+                omitHtmlSignature = omitHtmlSignature,
+                seededSignature = seededSignature,
+                signatureEvaluated = signatureEvaluated,
+                focused = focused,
+                scheduling = scheduling,
+            ),
+        )
+    }
+
+    val activeOutgoingSignatureHtml: String? = when {
+        omitHtmlSignature -> null
+        draft.draftEmailId != null && from == draft.from && draft.signatureHtml != null ->
+            draft.signatureHtml
+        else -> composeHtmlSignatureBlock(
+            signatureHtml = sending?.identity?.signatureHtml ?: fallbackSignatureHtml,
+            isReply = draft.quoted != null,
+            onReplies = sigOnReplies,
+            delimiter = sigDelimiter,
+            omitted = omitHtmlSignature,
+        )
+    }
+    val activePreviewSignatureHtml: String = activeOutgoingSignatureHtml
+        ?.let { unwrapHtmlSignatureBlock(it).first }
+        .orEmpty()
 
     // What attaching a file is doing or why it did not happen, said on the composer itself.
     //
@@ -757,6 +844,8 @@ fun GridlinkComposeScreen(
                 // Explicit once resolved, so the sender, the undo bar and Send Later all act on the
                 // address that was on screen rather than re-deciding the default later.
                 from = sending?.from ?: from,
+                signatureHtml = activeOutgoingSignatureHtml,
+                omitHtmlSignature = omitHtmlSignature,
             ),
             focus = focused,
         )
@@ -782,12 +871,14 @@ fun GridlinkComposeScreen(
             bodySpans == draft.bodySpans &&
             pictures == draft.pictures &&
             attachments == draft.attachments &&
-            from == draft.from
+            from == draft.from &&
+            omitHtmlSignature == draft.omitHtmlSignature
         if (untouched) return null
         val request = sendRequest()
         val content = request.draft
-        val empty = content.recipients.isEmpty() && content.recipientQuery.isBlank() &&
-            content.subject.isBlank() && content.body.isBlank() && content.attachments.isEmpty()
+        val empty = content.recipients.isEmpty() && content.cc.isEmpty() &&
+            content.recipientQuery.isBlank() && content.subject.isBlank() &&
+            content.body.isBlank() && content.pictures.isEmpty() && content.attachments.isEmpty()
         if (empty && content.draftEmailId == null) return null
         return request
     }
@@ -832,20 +923,24 @@ fun GridlinkComposeScreen(
     // ⚠️ A resumed draft (`draftEmailId != null`) is skipped entirely. It already carries whatever
     // signature it was written with, and appending on every reopen is how a draft ends up signed
     // four times.
-    LaunchedEffect(draft, signatureStore, settingsStore) {
-        if (draft.draftEmailId != null) return@LaunchedEffect
-        val store = signatureStore ?: return@LaunchedEffect
-        val settings = settingsStore ?: return@LaunchedEffect
-        // The identity this draft opens as. A reply on account B signs as B; only a composer with
-        // no account list behind it (no host) falls back to the active account's default.
-        val opening = gridlinkResolveFrom(draft.from, fromChoices)
-        val signature = if (opening != null) {
-            opening.identity.signature
+    LaunchedEffect(sessionKey, draft, signatureStore, settingsStore, fromChoices) {
+        if (signatureEvaluated || draft.draftEmailId != null) return@LaunchedEffect
+        val opening = gridlinkResolveFrom(from, fromChoices)
+        if (opening == null && (signatureStore == null || settingsStore == null)) return@LaunchedEffect
+        val onReplies = settingsStore?.signatureOnReplies?.first() ?: false
+        val delimiter = settingsStore?.signatureDelimiter?.first() ?: true
+        val defaultIdentity = if (opening == null) {
+            signatureStore?.defaultIdentity(null)?.withSplitSignature()
         } else {
-            store.defaultIdentity(null)?.signature
-                ?.takeIf { it.isNotBlank() }
-                ?: store.signature(null)
+            null
         }
+        val signature = opening?.identity?.signature
+            ?: defaultIdentity?.signature?.takeIf { it.isNotBlank() }
+            ?: signatureStore?.signature(null).orEmpty()
+        val signatureHtml = opening?.identity?.signatureHtml
+            ?: defaultIdentity?.signatureHtml.orEmpty()
+        signatureEvaluated = true
+        val plain = gridlinkPlainSignatureForBody(signature, signatureHtml)
         val seeded = composeBodyWithSignature(
             body = draft.body,
             signature = signature,
@@ -853,11 +948,12 @@ fun GridlinkComposeScreen(
             // on screen behind the composer, and "Add signature to replies" is asking about exactly
             // that. [quoted] is the composer's own marker for "there is an original here".
             isReply = draft.quoted != null,
-            onReplies = settings.signatureOnReplies.first(),
-            delimiter = settings.signatureDelimiter.first(),
+            onReplies = onReplies,
+            delimiter = delimiter,
+            signatureHtml = signatureHtml,
         ) ?: return@LaunchedEffect
         if (body.text != draft.body) return@LaunchedEffect
-        seededSignature = signature
+        seededSignature = plain.takeIf { it.isNotBlank() }
         // Caret at the START of an empty message, not after the signature: a signature is something
         // you write above. A draft that already has text (a `mailto:` body, a share) keeps the caret
         // at the end of that text, which is still above the block just added.
@@ -911,9 +1007,9 @@ fun GridlinkComposeScreen(
     // ⚠️ `keyboard?.show()` as well as the focus request, and it is not redundant. Focus alone
     // raises the IME on most builds and silently does not on some, which is a bad thing to leave to
     // chance on the one screen whose entire purpose is typing.
-    LaunchedEffect(draft, initialFocus) {
+    LaunchedEffect(sessionKey, draft) {
         withFrameNanos { }
-        when (initialFocus) {
+        when (initialEdits.focused) {
             GridlinkComposeField.TO -> toFocus.requestFocus()
             GridlinkComposeField.SUBJECT -> subjectFocus.requestFocus()
             GridlinkComposeField.BODY -> bodyFocus.requestFocus()
@@ -1217,6 +1313,13 @@ fun GridlinkComposeScreen(
                         },
                     )
 
+                    if (activePreviewSignatureHtml.isNotBlank()) {
+                        GridlinkHtmlSignatureCard(
+                            signatureHtml = activePreviewSignatureHtml,
+                            onRemove = { omitHtmlSignature = true },
+                        )
+                    }
+
                     draft.quoted?.let { quote -> GridlinkQuotedBlock(quote) }
                     attachments.forEach { attachment ->
                         GridlinkAttachmentRow(
@@ -1440,24 +1543,33 @@ fun GridlinkComposeScreen(
             selected = sending,
             onPick = { picked ->
                 pickingFrom = false
-                val before = sending?.identity?.signature.orEmpty()
+                val beforePlain = sending?.identity
+                    ?.let { gridlinkPlainSignatureForBody(it.signature, it.signatureHtml) }
+                    .orEmpty()
                 from = picked.from
-                val after = picked.identity.signature
-                val settings = settingsStore
+                omitHtmlSignature = false
+                val afterPlain = gridlinkPlainSignatureForBody(
+                    picked.identity.signature,
+                    picked.identity.signatureHtml,
+                )
                 // A resumed draft that the composer never signed already carries whatever
                 // signature it was written with; appending another would sign it twice.
-                val mayTouch = seededSignature != null || draft.draftEmailId == null
-                if (before != after && settings != null && mayTouch) {
+                val mayTouch = seededSignature != null ||
+                    draft.draftEmailId == null ||
+                    draft.signatureHtml != null
+                if (beforePlain != afterPlain && mayTouch) {
                     attachScope.launch {
+                        val onReplies = settingsStore?.signatureOnReplies?.first() ?: false
+                        val delimiter = settingsStore?.signatureDelimiter?.first() ?: true
                         val swapped = gridlinkSwapSignature(
                             body = body.text,
                             seeded = seededSignature,
-                            next = after,
+                            next = afterPlain,
                             isReply = draft.quoted != null,
-                            onReplies = settings.signatureOnReplies.first(),
-                            delimiter = settings.signatureDelimiter.first(),
+                            onReplies = onReplies,
+                            delimiter = delimiter,
                         ) ?: return@launch
-                        seededSignature = after
+                        seededSignature = afterPlain.takeIf { it.isNotBlank() }
                         // Marks inside the old block go with it; everything above is untouched.
                         val kept = body.text.commonPrefixWith(swapped).length
                         bodySpans = bodySpans.filter { it.end <= kept }
@@ -1652,6 +1764,15 @@ data class GridlinkComposeDraft(
      * Last for [bodySpans]' reason: a new parameter mid-list is a silent argument shift.
      */
     val pictures: List<GridlinkPicture> = emptyList(),
+    /**
+     * Active rich HTML signature block (`<div class="gridlink_sig">...</div>`), or null when the
+     * chosen identity uses plain-text/no signature or when the user dismissed it for this draft.
+     */
+    val signatureHtml: String? = null,
+    /**
+     * Whether the user removed the rich HTML signature card from this specific draft sitting.
+     */
+    val omitHtmlSignature: Boolean = false,
 ) {
     /**
      * [body] and [bodySpans] as the single value the formatting core takes, so that every write path
@@ -2455,6 +2576,158 @@ private fun GridlinkQuotedBlock(
         }
     }
 }
+
+/**
+ * Rich company HTML signature card rendered below the editable message body when the active From
+ * identity carries [GridlinkFromIdentity.signatureHtml].
+ *
+ * Keeps the editable `BasicTextField` free of stripped plain-text signature clutter while showing
+ * the exact signature CSS, brand colours, table geometry, and `https:`, `cid:`, or `data:` company
+ * logos on a natural white inner canvas, with a per-draft `×` dismiss control.
+ */
+@Composable
+private fun GridlinkHtmlSignatureCard(
+    signatureHtml: String,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GridlinkTheme.colors
+    val density = LocalDensity.current
+    val outerShape = RoundedCornerShape(GridlinkRadii.field)
+    val canvasShape = RoundedCornerShape(GridlinkSpacing.s8)
+    val document = remember(signatureHtml) { buildHtmlSignaturePreviewDocument(signatureHtml) }
+    var contentHeightDp by remember(document) { mutableStateOf(SIGNATURE_PREVIEW_DEFAULT_HEIGHT) }
+
+    Column(
+        modifier = modifier
+            .padding(
+                start = GridlinkSpacing.rowHorizontal,
+                end = GridlinkSpacing.rowHorizontal,
+                top = GridlinkSpacing.s12,
+            )
+            .fillMaxWidth()
+            .clip(outerShape)
+            .background(colors.surfaceRaised, outerShape)
+            .border(GridlinkDimens.hairline, colors.surfaceBorder, outerShape)
+            .padding(GridlinkSpacing.s12)
+            .testTag("gridlink-compose-html-signature"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.gl_compose_html_signature_label).uppercase(),
+                style = GridlinkType.sectionLabel,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(GridlinkDimens.inlineDismiss)
+                    .clip(CircleShape)
+                    .background(colors.surface, CircleShape)
+                    .border(GridlinkDimens.hairline, colors.surfaceBorder, CircleShape)
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.gl_compose_remove_signature),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(GridlinkSpacing.s8))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(contentHeightDp)
+                .clip(canvasShape)
+                .background(Color.White, canvasShape)
+                .border(GridlinkDimens.hairline, colors.surfaceBorder, canvasShape),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val webView = WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        isVerticalScrollBarEnabled = false
+                        isHorizontalScrollBarEnabled = false
+                        isLongClickable = false
+                        setOnLongClickListener { true }
+                        settings.javaScriptEnabled = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
+                        settings.domStorageEnabled = false
+                        settings.setGeolocationEnabled(false)
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkImage = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean = true
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                val wv = view ?: return
+                                fun reportHeight() {
+                                    @Suppress("DEPRECATION")
+                                    val px = (wv.contentHeight * wv.scale).toInt()
+                                    if (px > 0) {
+                                        val measured = with(density) { px.toDp() }
+                                        contentHeightDp = measured.coerceIn(
+                                            SIGNATURE_PREVIEW_MIN_HEIGHT,
+                                            SIGNATURE_PREVIEW_MAX_HEIGHT,
+                                        )
+                                    }
+                                }
+                                reportHeight()
+                                wv.postDelayed(::reportHeight, SIGNATURE_HEIGHT_SETTLE_MS)
+                            }
+                        }
+                    }
+                    FrameLayout(ctx).apply {
+                        addView(
+                            webView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                    }
+                },
+                update = { frame ->
+                    val webView = frame.getChildAt(0) as WebView
+                    if (webView.tag != document) {
+                        webView.tag = document
+                        webView.loadDataWithBaseURL(
+                            SIGNATURE_PREVIEW_BASE_URL,
+                            document,
+                            "text/html",
+                            "UTF-8",
+                            null,
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
+private const val SIGNATURE_PREVIEW_BASE_URL = "https://signature.gridlink.invalid/"
+private const val SIGNATURE_HEIGHT_SETTLE_MS = 120L
+private val SIGNATURE_PREVIEW_MIN_HEIGHT = 64.dp
+private val SIGNATURE_PREVIEW_DEFAULT_HEIGHT = 96.dp
+private val SIGNATURE_PREVIEW_MAX_HEIGHT = 280.dp
 
 /**
  * One attachment.

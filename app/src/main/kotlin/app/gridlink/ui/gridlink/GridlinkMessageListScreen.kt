@@ -268,6 +268,8 @@ fun GridlinkMessageListScreen(
      * fixtures ARE the whole mailbox.
      */
     onSearchQuery: (query: String, folderId: String?) -> Unit = { _, _ -> },
+    /** Reports whether the header's search pill is expanded, so address filters can run blank-query searches. */
+    onSearchOpenChange: (Boolean) -> Unit = {},
     /**
      * Which quick filters are lit, reported upward on every tap.
      *
@@ -904,8 +906,6 @@ fun GridlinkMessageListScreen(
     // so nothing can be typed during one), but a selection restored beside a restored query must
     // win: its header, gutter and toolbar all assume the inbox rows are what is on screen.
     val activeQuery = searchQuery.trim()
-    val searchActive = activeQuery.isNotEmpty() && !selecting
-
     val chrome = LocalGridlinkChrome.current
     val pullState = rememberPullToRefreshState()
     // ⚠️ Local, not derived from `chrome.sync`. A sync started from somewhere else should light the
@@ -924,6 +924,7 @@ fun GridlinkMessageListScreen(
     // folded screen leaves exactly one letter and a "…", a shape that reads as a rendering fault
     // rather than as a title making room.
     var searchOpen by remember { mutableStateOf(initialSearchExpanded) }
+    val searchActive = (activeQuery.isNotEmpty() || (searchOpen && (filter.hasFrom || filter.hasTo))) && !selecting
     // Faded rather than removed from the layout. The header keeps its weight either way, so the
     // pill lands in the same place whichever this is, and nothing in the row moves sideways when
     // the title goes; only the ink changes. Removing it would hand the pill the whole row and the
@@ -1017,6 +1018,7 @@ fun GridlinkMessageListScreen(
                     initiallyExpanded = initialSearchExpanded,
                     onExpandedChange = {
                         searchOpen = it
+                        onSearchOpenChange(it)
                         // The next search starts where the first one did.
                         if (!it) searchHere = false
                     },
@@ -1041,14 +1043,6 @@ fun GridlinkMessageListScreen(
             onFilter = {
                 filter = it
                 onFilter(it)
-                // Search REPLACES this list rather than narrowing it, so a chip tapped over
-                // results would be a control acting on a list that is not on screen — the
-                // exact complaint that moved the contacts sort pill down here. The chip is the
-                // more specific request, so it wins and the query goes.
-                if (searchQuery.isNotEmpty()) {
-                    searchQuery = ""
-                    onSearchQuery("", null)
-                }
                 // A filter can hide a ticked row, and a toolbar that then archives eleven
                 // messages of which the user can see four is the worst outcome on this screen.
                 // Filtering is a decision to look at a different set of mail, so the selection
@@ -1155,6 +1149,11 @@ fun GridlinkMessageListScreen(
             if (searchActive) {
                 GridlinkSearchResults(
                     query = activeQuery,
+                    emptyQueryLabel = gridlinkFilterButtonLabel(
+                        LocalResources.current,
+                        filter,
+                        tagDefinitions.firstOrNull { it.keyword == filter.tag }?.label?.ifBlank { null },
+                    ),
                     search = if (mail != null) {
                         mail.search
                     } else {
@@ -1607,7 +1606,8 @@ private fun gridlinkSampleSearch(
 ): GridlinkSearchContent = GridlinkSearchContent(
     query = query,
     results = (humans + robots).filter { message ->
-        message.sender.contains(query, ignoreCase = true) ||
+        query.isEmpty() ||
+            message.sender.contains(query, ignoreCase = true) ||
             message.subject.contains(query, ignoreCase = true) ||
             message.preview.contains(query, ignoreCase = true)
     },
@@ -1636,6 +1636,7 @@ internal fun GridlinkSearchResults(
     currentId: String?,
     scope: GridlinkSearchScope?,
     onOpenMessage: (GridlinkMessage) -> Unit,
+    emptyQueryLabel: String = "",
 ) {
     Column(Modifier.fillMaxSize()) {
         if (scope != null) {
@@ -1660,6 +1661,7 @@ internal fun GridlinkSearchResults(
         Box(Modifier.weight(1f)) {
             GridlinkSearchAnswer(
                 query = query,
+                emptyQueryLabel = emptyQueryLabel,
                 folderId = scope?.run { folderId.takeIf { here } },
                 search = search,
                 gutter = gutter,
@@ -1693,6 +1695,7 @@ private fun GridlinkSearchAnswer(
     gutter: Dp,
     currentId: String?,
     onOpenMessage: (GridlinkMessage) -> Unit,
+    emptyQueryLabel: String = "",
 ) {
     // 🔴 A result tap puts the keyboard away. The search field keeps focus after the query is typed,
     // so without this the reader opened with the IME still covering half the message (Brandon,
@@ -1723,7 +1726,7 @@ private fun GridlinkSearchAnswer(
     if (current.results.isEmpty()) {
         GridlinkSearchEmpty(
             icon = Icons.Outlined.SearchOff,
-            title = stringResource(R.string.gl_list_search_no_results, query),
+            title = stringResource(R.string.gl_list_search_no_results, query.ifBlank { emptyQueryLabel }),
             subline = stringResource(
                 if (folderId == null) R.string.gridlink_search_empty_hint else R.string.gl_list_search_empty_here_hint,
             ),

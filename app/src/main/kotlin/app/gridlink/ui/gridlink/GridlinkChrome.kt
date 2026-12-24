@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gridlink.R
@@ -771,6 +773,7 @@ private fun GridlinkPillItem(
             tint = tint,
             modifier = Modifier.size(20.dp),
         )
+        val maxSize = GridlinkType.toolbarLabel.fontSize
         Text(
             text = label,
             style = GridlinkType.toolbarLabel,
@@ -779,8 +782,9 @@ private fun GridlinkPillItem(
             maxLines = 1,
             // Shrinks to fit rather than being cut: the slot cannot grow, and a large font size or
             // a longer language ("Calendario") does not fit it at full size. (GitHub #46)
-            autoSize = TextAutoSize.StepBased(PILL_LABEL_MIN, GridlinkType.toolbarLabel.fontSize, 0.5.sp),
+            autoSize = TextAutoSize.StepBased(gridlinkPillLabelMinSp(maxSize), maxSize, 0.5.sp),
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp).padding(top = 2.dp),
         )
     }
@@ -882,8 +886,19 @@ fun GridlinkComposeButton(
  */
 val GRIDLINK_PILL_HEIGHT = 64.dp
 
-/** The smallest a label in a bottom bar may shrink to before it is cut instead. */
-internal val PILL_LABEL_MIN = 8.sp
+/**
+ * The physical shrink floor for a bottom-bar or circular-action label: 8dp regardless of system
+ * font scale, converted back to `sp` so `TextAutoSize.StepBased` does not raise its own floor to
+ * 16dp at 2.0x font size (GitHub #46). Clamped to [maxSize] when font scale is below 1.0x.
+ */
+private val PILL_LABEL_FLOOR = 8.dp
+
+@Composable
+@ReadOnlyComposable
+internal fun gridlinkPillLabelMinSp(maxSize: TextUnit): TextUnit {
+    val floor = with(LocalDensity.current) { PILL_LABEL_FLOOR.toSp() }
+    return if (floor.value <= maxSize.value) floor else maxSize
+}
 
 // The Auto / Day / Night / OLED override pill used to live here, summoned by a long-press on the
 // screen title and dismissed on an idle timeout. It is gone: the control Tate asked for is a
