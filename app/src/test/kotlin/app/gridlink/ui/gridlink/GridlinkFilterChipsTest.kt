@@ -88,7 +88,7 @@ class GridlinkFilterChipsTest {
     fun sampleMessageMatchesFilter_checksFromAndToCaseInsensitively() {
         val sample = GridlinkSample.messages.first().copy(
             sender = "Miriam Ridley",
-            address = "m.ridley@hrbenefits.example",
+            addressOverride = "m.ridley@hrbenefits.example",
             toLine = listOf("Tate <tate@gridlink.me>", "Ops <ops@gridlink.me>"),
             unread = true,
         )
