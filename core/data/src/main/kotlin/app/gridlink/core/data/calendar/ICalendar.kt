@@ -61,17 +61,14 @@ data class ParsedEvent(
     val cancelled: Boolean get() = method == "CANCEL" || status == "CANCELLED"
 }
 
-/** One ATTENDEE line: its e-mail (mailto: stripped), optional CN,verbatim line, status and role. */
+/** One ATTENDEE line: its e-mail (mailto: stripped), optional CN, verbatim line, status and role. */
 data class Attendee(
     val email: String,
     val cn: String? = null,
     val raw: String = "",
-    val partstat: String = DEFAULT_PARTSTAT,
-    val role: String = DEFAULT_ROLE,
+    val partstat: String = ICalendarInvites.DEFAULT_PARTSTAT,
+    val role: String = ICalendarInvites.DEFAULT_ROLE,
 )
-
-private const val DEFAULT_PARTSTAT = "NEEDS-ACTION"
-private const val DEFAULT_ROLE = "REQ-PARTICIPANT"
 
 /**
  * The groups of an event an edit can have touched, [ICalendar.patchEvent]'s unit of rewriting.
@@ -153,8 +150,8 @@ object ICalendar {
                     email = emailOf(it.value),
                     cn = cnOf(it),
                     raw = it.raw,
-                    partstat = partstatOf(it),
-                    role = roleOf(it),
+                    partstat = ICalendarInvites.partstatOf(it),
+                    role = ICalendarInvites.roleOf(it),
                 )
             }
 
@@ -254,12 +251,6 @@ object ICalendar {
         value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim()
 
     private fun cnOf(line: ContentLine): String? = line.param("CN")?.takeIf { it.isNotBlank() }
-
-    private fun partstatOf(line: ContentLine): String =
-        line.param("PARTSTAT")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: DEFAULT_PARTSTAT
-
-    private fun roleOf(line: ContentLine): String =
-        line.param("ROLE")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ROLE
 
     // ---- REPLY (iTIP) generation ------------------------------------------------------------
 
@@ -418,19 +409,7 @@ object ICalendar {
         location?.takeIf { it.isNotBlank() }?.let { lines += "LOCATION:${escapeText(it)}" }
         description?.takeIf { it.isNotBlank() }?.let { lines += "DESCRIPTION:${escapeText(it)}" }
         category?.takeIf { it.isNotBlank() }?.let { lines += "CATEGORIES:${escapeText(it)}" }
-        val cleanOrganizer = sanitizeSingleLine(organizerEmail)
-        val validAttendees = sanitizeAttendees(attendees)
-        if (cleanOrganizer != null) {
-            lines += buildOrganizerProperty(cleanOrganizer, organizerCn)
-        }
-        validAttendees.forEach { guest ->
-            lines += buildAttendeeProperty(
-                email = guest.email,
-                cn = guest.cn,
-                partstat = guest.partstat,
-                role = guest.role,
-            )
-        }
+        lines += ICalendarInvites.initialAttendeeLines(organizerEmail, organizerCn, attendees)
         lines += "SEQUENCE:0"
         // ACTION and TRIGGER are both REQUIRED in a VALARM (RFC 5545 §3.6.6), and DISPLAY alarms
         // additionally require a DESCRIPTION. A relative TRIGGER with no RELATED parameter is
@@ -996,27 +975,15 @@ object ICalendar {
         val rule = ruleLines(touched, recurrenceId, rrule)
         val startsSeries = !allDay && rule.isNotEmpty() && propertyIn(logicals, target, "RRULE") == null
         val newSeriesZone = zone.takeIf { startsSeries && needsZone(stored, touched, it) }
-        val existingAttendees = attendeesIn(logicals, target)
-        val rewriteAttendees = EventField.ATTENDEES in touched ||
-            attendees.isNotEmpty() ||
-            (EventField.TIME in touched && existingAttendees.isNotEmpty())
-        val attendeeLines = if (rewriteAttendees) {
-            patchedAttendeeLines(
-                logicals = logicals,
-                target = target,
-                existing = existingAttendees,
-                incoming = if (EventField.ATTENDEES in touched || attendees.isNotEmpty()) {
-                    sanitizeAttendees(attendees)
-                } else {
-                    existingAttendees
-                },
-                timeChanged = EventField.TIME in touched,
-                organizerEmail = sanitizeSingleLine(organizerEmail),
-                organizerCn = organizerCn,
-            )
-        } else {
-            emptyList()
-        }
+        val (rewriteAttendees, attendeeLines) = ICalendarInvites.patchEventAttendees(
+            logicals = logicals,
+            eventBegin = target.begin,
+            eventEnd = target.end,
+            touched = touched,
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            attendees = attendees,
+        )
 
         val replacements = buildList {
             addAll(
@@ -1208,270 +1175,16 @@ object ICalendar {
         attendeeEmail: String,
         attendeeCn: String?,
         partstat: String,
-    ): String? {
-        val cleanEmail = sanitizeSingleLine(attendeeEmail) ?: return null
-        val status = sanitizeSingleLine(partstat)?.uppercase() ?: return null
-        val terminator = if ("\r\n" in raw) "\r\n" else "\n"
-        val logicals = logicalLines(raw)
-        val target = locateForPartstat(logicals, uid) ?: return null
+    ): String? = ICalendarInvites.patchAttendeePartstat(raw, uid, attendeeEmail, attendeeCn, partstat)
 
-        var matched = false
-        var depth = 0
-        val updatedInner = ArrayList<String>()
-        for (i in (target.begin + 1) until target.end) {
-            val logical = logicals[i]
-            val name = nameOf(logical)
-            when {
-                name == "BEGIN" -> {
-                    depth++
-                    updatedInner.addAll(logical)
-                }
-                name == "END" -> {
-                    depth--
-                    updatedInner.addAll(logical)
-                }
-                depth == 0 && name == "ATTENDEE" -> {
-                    val parsed = ContentLines.parse(unfolded(logical))
-                    val lineEmail = parsed?.let { emailOf(it.value) }.orEmpty()
-                    if (lineEmail.equals(cleanEmail, ignoreCase = true)) {
-                        matched = true
-                        val cn = parsed?.let(::cnOf) ?: attendeeCn
-                        val role = parsed?.let(::roleOf) ?: DEFAULT_ROLE
-                        val rewritten = buildAttendeeProperty(cleanEmail, cn, status, role)
-                        updatedInner.addAll(fold(rewritten).split("\r\n"))
-                    } else {
-                        updatedInner.addAll(logical)
-                    }
-                }
-                else -> updatedInner.addAll(logical)
-            }
-        }
-        if (!matched) {
-            val appended = buildAttendeeProperty(cleanEmail, attendeeCn, status, DEFAULT_ROLE)
-            updatedInner.addAll(fold(appended).split("\r\n"))
-        }
-
-        val out = ArrayList<String>()
-        for (i in logicals.indices) {
-            when {
-                i == target.begin -> {
-                    out.addAll(logicals[i])
-                    out.addAll(updatedInner)
-                }
-                i > target.begin && i < target.end -> Unit
-                else -> out.addAll(logicals[i])
-            }
-        }
-        return out.joinToString(terminator)
-    }
-
-    /**
-     * Wrap or rewrite a stored VEVENT `.ics` into an iTIP `METHOD:REQUEST` VCALENDAR (RFC 5546).
-     */
-    fun buildInviteRequest(rawEventIcs: String): String =
-        rewriteCalendarForItip(rawEventIcs, method = "REQUEST", cancelEvents = false)
+    /** Wrap or rewrite a stored VEVENT `.ics` into an iTIP `METHOD:REQUEST` VCALENDAR (RFC 5546). */
+    fun buildInviteRequest(rawEventIcs: String): String = ICalendarInvites.buildInviteRequest(rawEventIcs)
 
     /**
      * Wrap or rewrite a stored VEVENT `.ics` into an iTIP `METHOD:CANCEL` VCALENDAR (RFC 5546)
      * with `STATUS:CANCELLED` and bumped `SEQUENCE`.
      */
-    fun buildInviteCancel(rawEventIcs: String): String =
-        rewriteCalendarForItip(rawEventIcs, method = "CANCEL", cancelEvents = true)
-
-    @Suppress("CyclomaticComplexMethod", "LongMethod")
-    private fun rewriteCalendarForItip(
-        rawEventIcs: String,
-        method: String,
-        cancelEvents: Boolean,
-    ): String {
-        val logicals = logicalLines(rawEventIcs.trimEnd('\r', '\n'))
-        val out = ArrayList<String>()
-        var componentDepth = 0
-        var methodEmitted = false
-        var inVevent = false
-        var veventSubDepth = 0
-        var currentSeq = 0
-
-        for (logical in logicals) {
-            val name = nameOf(logical)
-            val comp = if (name == "BEGIN" || name == "END") componentOf(logical) else ""
-            when {
-                name == "BEGIN" && comp == "VCALENDAR" -> {
-                    componentDepth = 1
-                    out.addAll(logical)
-                }
-                name == "END" && comp == "VCALENDAR" -> {
-                    if (!methodEmitted) {
-                        out += "METHOD:$method"
-                        methodEmitted = true
-                    }
-                    componentDepth = 0
-                    out.addAll(logical)
-                }
-                componentDepth == 1 && name == "METHOD" -> {
-                    if (!methodEmitted) {
-                        out += "METHOD:$method"
-                        methodEmitted = true
-                    }
-                }
-                componentDepth == 1 && name == "BEGIN" -> {
-                    if (!methodEmitted) {
-                        out += "METHOD:$method"
-                        methodEmitted = true
-                    }
-                    componentDepth++
-                    if (comp == "VEVENT") {
-                        inVevent = true
-                        veventSubDepth = 0
-                        currentSeq = 0
-                    }
-                    out.addAll(logical)
-                }
-                inVevent && name == "BEGIN" -> {
-                    veventSubDepth++
-                    out.addAll(logical)
-                }
-                inVevent && name == "END" && veventSubDepth > 0 -> {
-                    veventSubDepth--
-                    out.addAll(logical)
-                }
-                inVevent && veventSubDepth == 0 && name == "END" && comp == "VEVENT" -> {
-                    if (cancelEvents) {
-                        out += "STATUS:CANCELLED"
-                        out += "SEQUENCE:${currentSeq + 1}"
-                    }
-                    inVevent = false
-                    componentDepth--
-                    out.addAll(logical)
-                }
-                inVevent && veventSubDepth == 0 && cancelEvents && name == "SEQUENCE" -> {
-                    currentSeq = valueOf(logical).trim().toIntOrNull() ?: 0
-                }
-                inVevent && veventSubDepth == 0 && cancelEvents && name == "STATUS" -> Unit
-                name == "BEGIN" -> {
-                    componentDepth++
-                    out.addAll(logical)
-                }
-                name == "END" -> {
-                    componentDepth--
-                    out.addAll(logical)
-                }
-                else -> out.addAll(logical)
-            }
-        }
-        return out.joinToString("\r\n") + "\r\n"
-    }
-
-    private fun locateForPartstat(logicals: List<List<String>>, uid: String?): Vevent? {
-        if (!uid.isNullOrBlank()) {
-            locate(logicals, uid, recurrenceId = null, zone = ZoneOffset.UTC)?.let { return it }
-        }
-        var begin = -1
-        var depth = 0
-        var seq = 0
-        for ((i, logical) in logicals.withIndex()) {
-            val name = nameOf(logical)
-            when {
-                name == "BEGIN" && componentOf(logical) == "VEVENT" && begin < 0 -> {
-                    begin = i
-                    depth = 0
-                    seq = 0
-                }
-                begin < 0 -> Unit
-                name == "END" && componentOf(logical) == "VEVENT" && depth == 0 ->
-                    return Vevent(begin, i, seq)
-                name == "BEGIN" -> depth++
-                name == "END" -> depth--
-                depth == 0 && name == "SEQUENCE" -> seq = valueOf(logical).trim().toIntOrNull() ?: 0
-            }
-        }
-        return null
-    }
-
-    private fun attendeesIn(logicals: List<List<String>>, event: Vevent): List<Attendee> {
-        val list = ArrayList<Attendee>()
-        var depth = 0
-        for (i in (event.begin + 1) until event.end) {
-            val logical = logicals[i]
-            when (nameOf(logical)) {
-                "BEGIN" -> depth++
-                "END" -> depth--
-                "ATTENDEE" -> if (depth == 0) {
-                    val parsed = ContentLines.parse(unfolded(logical))
-                    val mail = parsed?.let { emailOf(it.value) }.orEmpty()
-                    if (mail.isNotEmpty()) {
-                        list += Attendee(
-                            email = mail,
-                            cn = parsed?.let(::cnOf),
-                            raw = unfolded(logical),
-                            partstat = parsed?.let(::partstatOf) ?: DEFAULT_PARTSTAT,
-                            role = parsed?.let(::roleOf) ?: DEFAULT_ROLE,
-                        )
-                    }
-                }
-            }
-        }
-        return list
-    }
-
-    private fun patchedAttendeeLines(
-        logicals: List<List<String>>,
-        target: Vevent,
-        existing: List<Attendee>,
-        incoming: List<Attendee>,
-        timeChanged: Boolean,
-        organizerEmail: String?,
-        organizerCn: String?,
-    ): List<String> = buildList {
-        if (incoming.isEmpty()) return@buildList
-        val hasOrganizer = propertyIn(logicals, target, "ORGANIZER") != null
-        if (!hasOrganizer && organizerEmail != null) {
-            add(buildOrganizerProperty(organizerEmail, organizerCn))
-        }
-        val priorByEmail = existing.associateBy { it.email.lowercase() }
-        for (guest in incoming) {
-            val prior = priorByEmail[guest.email.lowercase()]
-            val status = when {
-                timeChanged -> DEFAULT_PARTSTAT
-                prior != null -> prior.partstat
-                else -> guest.partstat.ifBlank { DEFAULT_PARTSTAT }
-            }
-            val role = prior?.role ?: guest.role.ifBlank { DEFAULT_ROLE }
-            val cn = guest.cn?.takeIf { it.isNotBlank() } ?: prior?.cn
-            add(buildAttendeeProperty(guest.email, cn, status, role))
-        }
-    }
-
-    private fun sanitizeAttendees(attendees: List<Attendee>): List<Attendee> =
-        attendees.mapNotNull { guest ->
-            val cleanEmail = sanitizeSingleLine(guest.email) ?: return@mapNotNull null
-            guest.copy(
-                email = cleanEmail,
-                cn = sanitizeSingleLine(guest.cn),
-                partstat = sanitizeSingleLine(guest.partstat)?.uppercase() ?: DEFAULT_PARTSTAT,
-                role = sanitizeSingleLine(guest.role)?.uppercase() ?: DEFAULT_ROLE,
-            )
-        }.distinctBy { it.email.lowercase() }
-
-    private fun sanitizeSingleLine(text: String?): String? =
-        text?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
-
-    private fun buildOrganizerProperty(email: String, cn: String?): String {
-        val cnParam = sanitizeSingleLine(cn)?.let { ";CN=${quoteParam(it)}" }.orEmpty()
-        return "ORGANIZER$cnParam:mailto:$email"
-    }
-
-    private fun buildAttendeeProperty(
-        email: String,
-        cn: String?,
-        partstat: String,
-        role: String,
-    ): String {
-        val cleanRole = sanitizeSingleLine(role)?.uppercase() ?: DEFAULT_ROLE
-        val cleanStatus = sanitizeSingleLine(partstat)?.uppercase() ?: DEFAULT_PARTSTAT
-        val cnParam = sanitizeSingleLine(cn)?.let { ";CN=${quoteParam(it)}" }.orEmpty()
-        return "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=$cleanRole;PARTSTAT=$cleanStatus;RSVP=TRUE$cnParam:mailto:$email"
-    }
+    fun buildInviteCancel(rawEventIcs: String): String = ICalendarInvites.buildInviteCancel(rawEventIcs)
 
     private fun organizerLine(event: ParsedEvent): String? {
         val email = event.organizerEmail?.takeIf { it.isNotBlank() } ?: return null

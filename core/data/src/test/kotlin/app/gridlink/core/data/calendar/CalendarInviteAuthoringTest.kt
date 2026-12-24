@@ -27,7 +27,7 @@ class CalendarInviteAuthoringTest {
     private val tenAm: LocalDateTime = LocalDateTime.of(day, LocalTime.of(10, 0))
 
     @Test
-    fun `parses ATTENDEE PARTSTAT, ROLE and CN in ICalendar, ICalendarStream, and JsCalendar`() {
+    fun `parses ATTENDEE PARTSTAT, ROLE and CN in ICalendar and ICalendarStream`() {
         val rawIcs = listOf(
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
@@ -61,15 +61,15 @@ class CalendarInviteAuthoringTest {
         val streamEvent = ICalendarStream.parse(rawIcs, zone).single()
         assertEquals("tate@gridlink.me", streamEvent.organizerEmail)
         assertEquals("Tate Gridlink", streamEvent.organizerCn)
-        assertEquals(3, streamEvent.attendees.size)
-        assertEquals("ACCEPTED", streamEvent.attendees[0].partstat)
-        assertEquals("TENTATIVE", streamEvent.attendees[1].partstat)
-        assertEquals("NEEDS-ACTION", streamEvent.attendees[2].partstat)
+        assertEquals(listOf("ACCEPTED", "TENTATIVE", "NEEDS-ACTION"), streamEvent.attendees.map { it.partstat })
 
         val occurrence = ICalendarStream.occurrences(listOf(streamEvent), day..day, zone).single()
         assertEquals("Tate Gridlink", occurrence.organizerCn)
         assertEquals(3, occurrence.attendees.size)
+    }
 
+    @Test
+    fun `parses RFC 8984 participants and owner roles in JsCalendar`() {
         val jsRaw = """
             {
               "@type": "Event",
@@ -109,6 +109,7 @@ class CalendarInviteAuthoringTest {
               }
             }
         """.trimIndent()
+
         val jsParsed = JsCalendar.parse(jsRaw, zone).single()
         assertEquals("avery@gridlink.me", jsParsed.organizerEmail)
         assertEquals("Avery Chen", jsParsed.organizerCn)
@@ -122,7 +123,7 @@ class CalendarInviteAuthoringTest {
     }
 
     @Test
-    fun `buildEvent and patchEvent write ORGANIZER and ATTENDEEs, preserve PARTSTAT on text edits, reset on TIME`() {
+    fun `buildEvent and patchEvent write ORGANIZER and ATTENDEEs and preserve PARTSTAT on text edits`() {
         val guests = listOf(
             Attendee(email = "avery@gridlink.me", cn = "Avery Chen", partstat = "ACCEPTED"),
             Attendee(email = "jules@gridlink.me", cn = "Jules Marchetti", partstat = "TENTATIVE"),
@@ -147,7 +148,6 @@ class CalendarInviteAuthoringTest {
         assertEquals("Tate", initialParsed.organizerCn)
         assertEquals(listOf("ACCEPTED", "TENTATIVE"), initialParsed.attendees.map { it.partstat })
 
-        // Editing title & notes without changing TIME preserves PARTSTAT and keeps SEQUENCE at 0.
         val renamed = ICalendar.patchEvent(
             raw = created,
             uid = "sync-53",
@@ -167,45 +167,62 @@ class CalendarInviteAuthoringTest {
         assertEquals("Product Design Sync (Updated)", afterRename.title)
         assertEquals(0, afterRename.sequence)
         assertEquals(listOf("ACCEPTED", "TENTATIVE"), afterRename.attendees.map { it.partstat })
+    }
 
-        // Adding a third guest without changing TIME keeps existing PARTSTATs and marks new guest NEEDS-ACTION.
-        val withThirdGuest = ICalendar.patchEvent(
-            raw = renamed!!,
-            uid = "sync-53",
-            touched = setOf(EventField.ATTENDEES),
-            summary = "Product Design Sync (Updated)",
+    @Test
+    fun `patchEvent adds guests and resets PARTSTAT with bumped SEQUENCE when TIME changes`() {
+        val guests = listOf(
+            Attendee(email = "avery@gridlink.me", cn = "Avery Chen", partstat = "ACCEPTED"),
+            Attendee(email = "jules@gridlink.me", cn = "Jules Marchetti", partstat = "TENTATIVE"),
+        )
+        val created = ICalendar.buildEvent(
+            uid = "sync-time-53",
+            summary = "Product Design Sync",
             start = nineAm,
             end = tenAm,
             allDay = false,
             zone = zone,
             location = "Studio B",
-            description = "Updated agenda",
+            description = null,
+            nowMillis = nowMillis,
+            organizerEmail = "tate@gridlink.me",
+            organizerCn = "Tate",
+            attendees = guests,
+        )
+
+        val withThirdGuest = ICalendar.patchEvent(
+            raw = created,
+            uid = "sync-time-53",
+            touched = setOf(EventField.ATTENDEES),
+            summary = "Product Design Sync",
+            start = nineAm,
+            end = tenAm,
+            allDay = false,
+            zone = zone,
+            location = "Studio B",
+            description = null,
             category = null,
             reminders = emptyList(),
             organizerEmail = "tate@gridlink.me",
             organizerCn = "Tate",
             attendees = guests + Attendee(email = "andre@mailbox.org", cn = "Andre Maciel"),
         )!!
-        val afterAddGuest = ICalendar.parse(withThirdGuest)!!
         assertEquals(
             listOf("ACCEPTED", "TENTATIVE", "NEEDS-ACTION"),
-            afterAddGuest.attendees.map { it.partstat },
+            ICalendar.parse(withThirdGuest)!!.attendees.map { it.partstat },
         )
 
-        // Changing TIME resets all guests' PARTSTAT to NEEDS-ACTION and bumps SEQUENCE.
-        val movedStart = LocalDateTime.of(day, LocalTime.of(11, 0))
-        val movedEnd = LocalDateTime.of(day, LocalTime.of(12, 0))
         val rescheduled = ICalendar.patchEvent(
             raw = withThirdGuest,
-            uid = "sync-53",
+            uid = "sync-time-53",
             touched = setOf(EventField.TIME),
-            summary = "Product Design Sync (Updated)",
-            start = movedStart,
-            end = movedEnd,
+            summary = "Product Design Sync",
+            start = LocalDateTime.of(day, LocalTime.of(11, 0)),
+            end = LocalDateTime.of(day, LocalTime.of(12, 0)),
             allDay = false,
             zone = zone,
             location = "Studio B",
-            description = "Updated agenda",
+            description = null,
             category = null,
             reminders = emptyList(),
         )!!
@@ -248,7 +265,6 @@ class CalendarInviteAuthoringTest {
         assertEquals("ACCEPTED", parsed1.attendees[0].partstat)
         assertEquals("Avery Chen", parsed1.attendees[0].cn)
 
-        // Forwarded invite reply from an alias not originally listed appends the ATTENDEE line.
         val appended = ICalendar.patchAttendeePartstat(
             raw = updated,
             uid = "reply-53",

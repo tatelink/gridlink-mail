@@ -360,23 +360,7 @@ object ICalendarStream {
             ?.takeIf { it.param("FMTTYPE")?.startsWith("text/html", ignoreCase = true) == true }
             ?.let { text(it.value) }
 
-        val organizerLine = first("ORGANIZER")
-        val attendees = lines.filter { it.name == "ATTENDEE" }.mapNotNull { line ->
-            val mail = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim()
-            if (mail.isEmpty()) {
-                null
-            } else {
-                Attendee(
-                    email = mail,
-                    cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
-                    raw = line.raw,
-                    partstat = line.param("PARTSTAT")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-                        ?: "NEEDS-ACTION",
-                    role = line.param("ROLE")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-                        ?: "REQ-PARTICIPANT",
-                )
-            }
-        }
+        val (organizerEmail, organizerCn) = parseOrganizer(first("ORGANIZER"))
 
         return ParsedCalendarEvent(
             uid = uid,
@@ -396,10 +380,9 @@ object ICalendarStream {
             recurrenceId = first("RECURRENCE-ID")
                 ?.let { parseDateTime(it, resolveZone(it.param("TZID"), zones, zone)) }
                 ?.value?.toLocalDate(),
-            organizerEmail = organizerLine?.value?.trim()
-                ?.replaceFirst(Regex("(?i)^mailto:"), "")?.trim()?.takeIf { it.isNotEmpty() },
-            organizerCn = organizerLine?.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
-            attendees = attendees,
+            organizerEmail = organizerEmail,
+            organizerCn = organizerCn,
+            attendees = parseAttendees(lines),
             description = html ?: text(first("DESCRIPTION")?.value),
             descriptionIsHtml = html != null,
             // Event-level only: the depth filter in [parse] means a VALARM's own ATTACH (the sound
@@ -594,4 +577,27 @@ object ICalendarStream {
 
     private fun text(value: String?): String? =
         value?.let(ContentLines::unescapeText)?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun parseOrganizer(line: ContentLine?): Pair<String?, String?> {
+        if (line == null) return null to null
+        val email = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim().takeIf { it.isNotEmpty() }
+        val cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() }
+        return email to cn
+    }
+
+    private fun parseAttendees(lines: List<ContentLine>): List<Attendee> =
+        lines.filter { it.name == "ATTENDEE" }.mapNotNull { line ->
+            val mail = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim()
+            if (mail.isEmpty()) {
+                null
+            } else {
+                Attendee(
+                    email = mail,
+                    cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
+                    raw = line.raw,
+                    partstat = ICalendarInvites.partstatOf(line),
+                    role = ICalendarInvites.roleOf(line),
+                )
+            }
+        }
 }
