@@ -343,4 +343,53 @@ class CalendarInviteAuthoringTest {
         )!!
         assertEquals(JsonPrimitive("declined"), statusPatch["participants/p1/participationStatus"])
     }
+
+    @Test
+    fun `JsCalendar parses jscalendarbis calendarAddress and organizerCalendarAddress from Stalwart`() {
+        val stalwartJson = """
+            {
+              "id": "b0",
+              "uid": "gl2114-organiser-sync@gridlink.me",
+              "title": "Q1 Release Sync",
+              "start": "2026-12-24T15:00:00",
+              "duration": "PT1H",
+              "timeZone": "Etc/UTC",
+              "organizerCalendarAddress": "mailto:avery@gridlink.me",
+              "participants": {
+                "org-uuid": {
+                  "calendarAddress": "mailto:avery@gridlink.me",
+                  "name": "Avery Chen",
+                  "participationStatus": "accepted",
+                  "roles": { "chair": true }
+                },
+                "synth-org": {
+                  "calendarAddress": "mailto:avery@gridlink.me",
+                  "name": "Avery Chen"
+                },
+                "g1": {
+                  "calendarAddress": "mailto:clara@voss-studio.example",
+                  "name": "Clara Voss",
+                  "participationStatus": "accepted",
+                  "expectReply": true,
+                  "roles": { "required": true }
+                },
+                "g2": {
+                  "calendarAddress": "mailto:marcus@brightmar.example",
+                  "name": "Marcus Bell",
+                  "participationStatus": "tentative",
+                  "expectReply": true,
+                  "roles": { "required": true }
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = JsCalendar.parse(stalwartJson, zone).single()
+        assertEquals("avery@gridlink.me", parsed.organizerEmail)
+        assertEquals("Avery Chen", parsed.organizerCn)
+        assertEquals(2, parsed.attendees.size)
+        assertEquals("clara@voss-studio.example", parsed.attendees[0].email)
+        assertEquals("ACCEPTED", parsed.attendees[0].partstat)
+        assertEquals("marcus@brightmar.example", parsed.attendees[1].email)
+        assertEquals("TENTATIVE", parsed.attendees[1].partstat)
+    }
 }

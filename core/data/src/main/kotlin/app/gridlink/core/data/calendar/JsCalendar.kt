@@ -290,21 +290,32 @@ object JsCalendar {
 
     private fun String.toZoneIdOrNull(): ZoneId? = runCatching { ZoneId.of(trim()) }.getOrNull()
 
-    private fun JmapCalendarEvent.attendeesList(): List<Attendee> =
-        participants.values.mapNotNull { participant ->
-            val isPureOwner = (participant.roles["owner"] == true || participant.roles["chair"] == true) &&
-                participant.roles["attendee"] != true &&
-                participant.roles["optional"] != true &&
-                participant.roles["informational"] != true
-            if (isPureOwner) return@mapNotNull null
-            val email = participant.address() ?: return@mapNotNull null
-            Attendee(
-                email = email,
-                cn = participant.name?.trim()?.takeIf { it.isNotEmpty() },
-                partstat = participant.icalPartstat(),
-                role = participant.icalRole(),
-            )
-        }
+    private fun JmapCalendarEvent.attendeesList(): List<Attendee> {
+        val org = organizerEmail()
+        return participants.values
+            .mapNotNull { participant ->
+                val hasGuestRole = participant.roles["attendee"] == true ||
+                    participant.roles["required"] == true ||
+                    participant.roles["optional"] == true ||
+                    participant.roles["informational"] == true
+                val isOwnerOrChair = participant.roles["owner"] == true || participant.roles["chair"] == true
+                val email = participant.address() ?: return@mapNotNull null
+                val isSynthesizedOrganizer = org != null &&
+                    email.equals(org, ignoreCase = true) &&
+                    !hasGuestRole
+                if ((isOwnerOrChair && !hasGuestRole) || isSynthesizedOrganizer) {
+                    null
+                } else {
+                    Attendee(
+                        email = email,
+                        cn = participant.name?.trim()?.takeIf { it.isNotEmpty() },
+                        partstat = participant.icalPartstat(),
+                        role = participant.icalRole(),
+                    )
+                }
+            }
+            .distinctBy { it.email.trim().lowercase() }
+    }
 
     private fun JmapCalendarParticipant.icalPartstat(): String =
         when (participationStatus?.trim()?.lowercase()) {
