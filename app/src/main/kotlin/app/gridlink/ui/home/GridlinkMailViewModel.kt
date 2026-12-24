@@ -31,6 +31,7 @@ import app.gridlink.core.data.mail.MailRepository
 import app.gridlink.core.data.mail.MailSearchResult
 import app.gridlink.core.data.mail.Mdn
 import app.gridlink.core.data.mail.ScopedInboxRow
+import app.gridlink.core.data.mail.matchesFilter
 import app.gridlink.core.jmap.ContentTooLargeException
 import app.gridlink.core.jmap.DownloadLimits
 import app.gridlink.core.jmap.OutgoingLimits
@@ -82,6 +83,8 @@ import app.gridlink.ui.gridlink.GridlinkUnsubscribe
 import app.gridlink.ui.gridlink.gridlinkTypedRecipient
 import app.gridlink.ui.gridlink.gridlinkUnsubscribeOf
 import app.gridlink.ui.gridlink.parseFormattedHtml
+import app.gridlink.ui.gridlink.rehydrateSignatureCidImages
+import app.gridlink.ui.gridlink.splitHtmlSignatureBlock
 import app.gridlink.ui.gridlink.withoutPictures
 import app.gridlink.util.MailDates
 import kotlinx.coroutines.CancellationException
@@ -114,6 +117,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -273,6 +277,9 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     /** What the search pill currently asks, raw. Trimming and debouncing happen in the flow. */
     private val searchAsk = MutableStateFlow(SearchAsk())
 
+    /** Whether the search pill is currently open, allowing blank-query address-filter searches. */
+    private val searchOpen = MutableStateFlow(false)
+
     /**
      * Bumped once per page the header crawl writes into the local index, so a search already on
      * screen can fold in mail that was not indexed when it ran.
@@ -335,6 +342,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         // A search is a question asked OF an account. Results from the old one under a pill the
         // new one owns would be mail the new mailbox cannot even open.
         searchAsk.value = SearchAsk()
+        searchOpen.value = false
         // Same argument for the quick filters, one step milder: a lit chip carried across would not
         // show the wrong account's mail, it would HIDE the new one's — an inbox that opens missing
         // most of itself because of something the user did in a mailbox they have left.
@@ -623,59 +631,61 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * only thing that lets the screen refuse to draw a stale answer under newer text.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val search: Flow<GridlinkSearchContent?> = searchAsk
-        .map { it.copy(text = it.text.trim()) }
-        .distinctUntilChanged()
-        .flatMapLatest { q ->
-            if (q.text.isEmpty()) {
-                flowOf(null)
-            } else {
-                flow {
-                    emit(GridlinkSearchContent(query = q.text, folderId = q.folderId, searching = true))
-                    // Leg 1, immediately. `searching` stays true: the server has not answered, and
-                    // the screen draws rows under a true `searching` as long as it has any, so this
-                    // shows results without ever letting an empty local index flash "No results"
-                    // over a search that is still running.
-                    var local = localSearch(q)
-                    if (local.emails.isNotEmpty()) emit(answer(q, local.emails, searching = true, complete = false))
-                    delay(SEARCH_DEBOUNCE_MS)
-                    // Leg 2. Merged, never substituted — see the note above.
-                    val server = serverSearch(q)
-                    emit(merged(q, local, server))
-                    // The crawl indexes the mailbox behind this, newest first. Re-run the cheap leg
-                    // as it lands so older mail appears progressively rather than waiting for the
-                    // next keystroke. `indexTick` is a StateFlow, so the first emission is the
-                    // current value and costs one extra local query; `distinctUntilChanged` on the
-                    // built answer keeps a tick that added nothing from re-emitting.
-                    indexTick.collect {
-                        local = localSearch(q)
+    private val search: Flow<GridlinkSearchContent?> =
+        combine(
+            searchAsk.map { it.copy(text = it.text.trim()) }.distinctUntilChanged(),
+            filter,
+            searchOpen,
+        ) { q, f, isOpen -> Triple(q, f, isOpen) }
+            .distinctUntilChanged()
+            .flatMapLatest { (q, f, isOpen) ->
+                if (q.text.isEmpty() && !(isOpen && (f.hasFrom || f.hasTo))) {
+                    flowOf(null)
+                } else {
+                    flow {
+                        emit(GridlinkSearchContent(query = q.text, folderId = q.folderId, searching = true))
+                        // Leg 1, immediately. `searching` stays true: the server has not answered, and
+                        // the screen draws rows under a true `searching` as long as it has any, so this
+                        // shows results without ever letting an empty local index flash "No results"
+                        // over a search that is still running.
+                        var local = localSearch(q, f)
+                        if (local.emails.isNotEmpty()) {
+                            emit(answer(q, local.emails, searching = true, complete = false))
+                        }
+                        delay(SEARCH_DEBOUNCE_MS)
+                        // Leg 2. Merged, never substituted — see the note above.
+                        val server = serverSearch(q, f)
                         emit(merged(q, local, server))
-                    }
-                }.distinctUntilChanged()
+                        // The crawl indexes the mailbox behind this, newest first. Re-run the cheap leg
+                        // as it lands so older mail appears progressively rather than waiting for the
+                        // next keystroke. `indexTick` is a StateFlow, so the first emission is the
+                        // current value and costs one extra local query; `distinctUntilChanged` on the
+                        // built answer keeps a tick that added nothing from re-emitting.
+                        indexTick.collect {
+                            local = localSearch(q, f)
+                            emit(merged(q, local, server))
+                        }
+                    }.distinctUntilChanged()
+                }
             }
-        }
 
     /**
-     * The local leg: the prefix-matched offline index, narrowed to the account on screen.
-     *
-     * ⚠️ The narrowing is not optional. `EmailFtsDao.search` has no account column in its query, so
-     * on a phone with two accounts signed in it answers out of BOTH indexes, and the extra rows
-     * would be mail this mailbox cannot open — they carry another account's ids.
-     *
-     * A failure is reported as an incomplete answer rather than swallowed: a locked or damaged FTS
-     * table would otherwise drop every partial-word hit in silence, under a list still presenting
-     * itself as the whole answer.
+     * The local leg: the prefix-matched offline index (or cached rows when [q.text] is blank),
+     * narrowed to the account on screen and the active [MailFilter].
      */
-    private suspend fun localSearch(q: SearchAsk): MailSearchResult {
+    private suspend fun localSearch(q: SearchAsk, f: MailFilter): MailSearchResult {
         val id = accountId.value ?: return MailSearchResult(emptyList(), complete = false)
         return try {
-            MailSearchResult(
-                if (q.folderId == null) {
-                    repo.searchIndex(q.text, SEARCH_LIMIT).filter { it.accountId == id }
-                } else {
+            val hits = when {
+                q.text.isEmpty() -> repo.searchCachedByFilter(id, q.folderId, f, SEARCH_LIMIT)
+                q.folderId == null ->
+                    repo.searchIndex(q.text, SEARCH_LIMIT)
+                        .filter { it.accountId == id && it.matchesFilter(f) }
+                else ->
                     repo.searchFolderIndex(q.text, id, q.folderId, SEARCH_LIMIT)
-                },
-            )
+                        .filter { it.matchesFilter(f) }
+            }
+            MailSearchResult(hits)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -685,16 +695,33 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /** The server leg. Failures come back as a value, never a throw. */
-    private suspend fun serverSearch(q: SearchAsk): MailSearchResult {
+    private suspend fun serverSearch(q: SearchAsk, f: MailFilter): MailSearchResult {
         val id = accountId.value
         val credentials = id?.let { store.credentials(it) }
             ?: return MailSearchResult(emptyList(), complete = false)
         return try {
-            val query = SearchQuery(text = q.text)
-            if (q.folderId == null) {
+            val query = SearchQuery(
+                text = q.text,
+                from = f.from.trim(),
+                recipient = f.to.trim(),
+                flagged = f.starred,
+                hasAttachment = f.hasAttachment,
+            )
+            if (query.isEmpty()) return MailSearchResult(emptyList(), complete = false)
+            val raw = if (q.folderId == null) {
                 repo.search(credentials, query, SEARCH_LIMIT)
             } else {
                 repo.searchFolder(credentials, q.folderId, query, SEARCH_LIMIT)
+            }
+            if (!f.unread && f.tag == null) {
+                raw
+            } else {
+                raw.copy(
+                    emails = raw.emails.filter { email ->
+                        (!f.unread || !email.isSeen) &&
+                            (f.tag == null || email.keywords[f.tag] == true)
+                    },
+                )
             }
         } catch (c: CancellationException) {
             // The user kept typing. The replacement emission is already on its way.
@@ -784,7 +811,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      */
     fun search(query: String, folderId: String? = null) {
         searchAsk.value = SearchAsk(query, folderId)
-        if (query.isNotBlank()) startSearchIndexing()
+        if (query.isNotBlank()) {
+            searchOpen.value = true
+            startSearchIndexing()
+        }
+    }
+
+    /** Track whether the search pill is expanded, so `From` / `To` filters can search with blank text. */
+    fun setSearchOpen(open: Boolean) {
+        searchOpen.value = open
+        if (open) startSearchIndexing()
     }
 
     /**
@@ -1474,7 +1510,27 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * one account that could not be reached is a list that is not fully refreshed, and saying
      * "Synced just now" over it would be the same lie in a smaller place.
      */
-    suspend fun sync(): Boolean {
+    /** True when [id]'s configured delivery mode is `MANUAL` (refresh on pull-to-refresh only). */
+    fun isManualDelivery(id: String?): Boolean =
+        id != null && store.deliveryFor(id).name == DELIVERY_MANUAL
+
+    /** Whether automatic launch / account-switch sync has at least one non-Manual account to fetch. */
+    suspend fun shouldAutoSync(): Boolean {
+        val merged = settings.unifiedInbox.first()
+        val ids = store.accounts().filter { it.inboxId != null }.map { it.id }
+        return if (!merged || ids.size < 2) {
+            !isManualDelivery(accountId.value)
+        } else {
+            ids.any { !isManualDelivery(it) }
+        }
+    }
+
+    /** Settle the list without running an automatic launch sync when every visible account is Manual. */
+    fun markPrimedWithoutAutoSync() {
+        primed.value = true
+    }
+
+    suspend fun sync(userInitiated: Boolean = true): Boolean {
         // 🔴 Read from the preference and the store, NOT from [unified]: that is a
         // `WhileSubscribed` StateFlow for the drawer, so its value is only live while something is
         // collecting it, and a sync started with no subscriber (a widget refresh, a background
@@ -1484,9 +1540,21 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         // The single-account list is the bound account and only it: an unbound second account's
         // failure must not turn the chip amber over a mailbox that is perfectly fine and is the
         // only one on screen.
-        if (!merged || ids.size < 2) return syncAccount(accountId.value)
+        if (!merged || ids.size < 2) {
+            val target = accountId.value
+            if (!userInitiated && isManualDelivery(target)) {
+                primed.value = true
+                return true
+            }
+            return syncAccount(target)
+        }
+        val targets = if (userInitiated) ids else ids.filterNot(::isManualDelivery)
+        if (targets.isEmpty()) {
+            primed.value = true
+            return true
+        }
         return coroutineScope {
-            ids.map { id -> async { syncAccount(id) } }.awaitAll().all { it }
+            targets.map { id -> async { syncAccount(id) } }.awaitAll().all { it }
         }
     }
 
@@ -2273,6 +2341,42 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         return withoutPictures(body, kept)
     }
 
+    /**
+     * Rehydrates `cid:` inline logos inside a reopened draft's `<div class="gridlink_sig">` block
+     * back into `data:image/...;base64,...` URIs so the signature preview card renders them offline
+     * and the next save/send re-attaches their inline parts.
+     */
+    private suspend fun adoptDraftSignatureHtml(
+        credentials: AccountCredentials,
+        emailId: String,
+        email: Email,
+        signatureHtml: String,
+    ): String {
+        if (!signatureHtml.contains("cid:", ignoreCase = true)) return signatureHtml
+        val parts = (email.inlineImageParts() + email.attachments)
+            .mapNotNull { part ->
+                part.cid?.trim()?.trim('<', '>')?.takeIf { it.isNotEmpty() }?.let { it to part }
+            }
+            .toMap()
+        if (parts.isEmpty()) return signatureHtml
+        val dataUris = mutableMapOf<String, String>()
+        for ((cid, part) in parts) {
+            if (!signatureHtml.contains("cid:$cid", ignoreCase = true)) continue
+            val mime = part.type?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("image/") } ?: "image/png"
+            try {
+                val bytes = repo.downloadAttachment(credentials, part, emailId, OutgoingLimits.ATTACHMENT_MAX_BYTES)
+                if (bytes.isNotEmpty()) {
+                    dataUris[cid] = "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Exception) {
+                Log.w(TAG, "draft signature image could not be brought back: $cid", t)
+            }
+        }
+        return rehydrateSignatureCidImages(signatureHtml, dataUris)
+    }
+
     fun editDraft(rowKey: String?) {
         if (rowKey == null) {
             draftEdit.value = null
@@ -2298,10 +2402,20 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             // another client, a signature block, mail HTML in general — and null is not a failure:
             // it falls through to the plain text, which is exactly what happened before formatting
             // existed. Better to reopen a draft plain than to reopen a mangled guess at it.
-            val formatted = email.htmlContent()
-                ?.takeIf { it.isNotBlank() }
+            val rawHtml = email.htmlContent()?.takeIf { it.isNotBlank() }
+            val (bodyHtmlWithoutSig, extractedSigBlock) = if (rawHtml != null) {
+                splitHtmlSignatureBlock(rawHtml)
+            } else {
+                null to null
+            }
+            val formatted = bodyHtmlWithoutSig
                 ?.let { parseFormattedHtml(it) }
                 ?.let { adoptDraftPictures(credentials, emailId, email, it) }
+            val restoredSignatureHtml = if (formatted != null && extractedSigBlock != null) {
+                adoptDraftSignatureHtml(credentials, emailId, email, extractedSigBlock)
+            } else {
+                null
+            }
             draftEdit.value = GridlinkComposeDraft(
                 title = text(R.string.draft_label),
                 recipients = email.to.filter { it.email.isNotBlank() }.map { address ->
@@ -2343,6 +2457,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 // draft opened from another account's Drafts does not quietly change sender.
                 from = GridlinkFrom(credentials.id, email.from.firstOrNull()?.email?.takeIf { it.isNotBlank() }),
                 draftAccountId = credentials.id,
+                signatureHtml = restoredSignatureHtml,
+                omitHtmlSignature = restoredSignatureHtml == null,
             )
         }
     }
@@ -3096,6 +3212,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
          * feels attached to the typing, long enough that "invoice" is one request and not seven.
          */
         const val SEARCH_DEBOUNCE_MS = 400L
+        private const val DELIVERY_MANUAL = "MANUAL"
 
         /**
          * Upstream's SEARCH_LIMIT, for upstream's reason: a page the pill can show, with

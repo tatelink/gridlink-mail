@@ -32,11 +32,15 @@ internal fun accountSaveFields(
     serverIdentities: List<StoredIdentity>,
     defaultIdentityId: String?,
 ): AccountSaveFields {
+    val splitEdited = edited
+        .filter { it.email.isNotBlank() }
+        .map { it.withSplitSignature() }
+    val splitServer = serverIdentities.map { it.withSplitSignature() }
     val clean = StoredAccount.normalizeManualIdentities(
-        edited.filter { it.email.isNotBlank() },
-        serverIdentities,
+        splitEdited,
+        splitServer,
     )
-    val serverIds = serverIdentities.map { it.id }
+    val serverIds = splitServer.map { it.id }
     val keptDefault = defaultIdentityId?.takeIf { id ->
         clean.any { it.id == id } || id in serverIds
     }

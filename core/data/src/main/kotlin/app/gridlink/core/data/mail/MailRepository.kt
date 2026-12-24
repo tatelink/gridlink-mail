@@ -440,6 +440,9 @@ internal suspend fun <T> stageOrRollback(rollback: suspend () -> Unit, stage: su
 /** Max full-text search matches returned to the UI. */
 private const val LOCAL_SEARCH_LIMIT = 100
 
+/** Extra SQL window headroom before post-verifying `recipientsJson` matches in Kotlin. */
+private const val RECIPIENT_FILTER_HEADROOM = 4
+
 // Header crawl: tiny responses, so use the max page (maxObjectsInGet=500) and a high backstop —
 // headers are ~200 B in FTS, so even 200k rows is cheap and covers years-old mail. The pass stops
 // naturally when the query is exhausted.
@@ -1821,7 +1824,8 @@ class MailRepository(
      */
     suspend fun searchIndex(query: String, limit: Int = LOCAL_SEARCH_LIMIT): List<Email> {
         val match = ftsMatch(query) ?: return emptyList()
-        return emailFtsDao.search(match, NOT_SEARCHED_ROLES, limit).map { it.toEmail() }
+        val hits = emailFtsDao.search(match, NOT_SEARCHED_ROLES, limit).map { it.toEmail() }
+        return enrichSearchHitsFromCache(hits)
     }
 
     /** [searchIndex] inside one folder of one account. See [EmailFtsDao.searchFolder]. */
@@ -1832,8 +1836,59 @@ class MailRepository(
         limit: Int = LOCAL_SEARCH_LIMIT,
     ): List<Email> {
         val match = ftsMatch(query) ?: return emptyList()
-        return emailFtsDao.searchFolder(match, accountId, mailboxId, limit)
+        val hits = emailFtsDao.searchFolder(match, accountId, mailboxId, limit)
             .map { it.toEmail().copy(mailboxId = mailboxId) }
+        return enrichSearchHitsFromCache(hits)
+    }
+
+    /**
+     * Enrich local FTS hits with `to` recipients and custom tags from `emails` when cached, so
+     * `To` and `Tag` filters work against local search hits without altering the FTS4 schema.
+     */
+    private suspend fun enrichSearchHitsFromCache(hits: List<Email>): List<Email> {
+        if (hits.isEmpty()) return hits
+        val cachedByKey = hits.groupBy { it.accountId.orEmpty() }
+            .flatMap { (accId, group) ->
+                if (accId.isEmpty()) {
+                    emptyList()
+                } else {
+                    emailDao.emailsByIds(accId, group.map { it.id })
+                }
+            }
+            .associateBy { "${it.accountId}\u0000${it.id}" }
+        return hits.map { hit ->
+            val entity = cachedByKey["${hit.accountId.orEmpty()}\u0000${hit.id}"] ?: return@map hit
+            val cached = entity.toEmail()
+            hit.copy(to = cached.to, keywords = hit.keywords + cached.keywords)
+        }
+    }
+
+    /**
+     * Local cached emails matching [filter] when the search text itself is blank (e.g. searching
+     * by `From` or `To` filter alone).
+     */
+    suspend fun searchCachedByFilter(
+        accountId: String,
+        folderId: String?,
+        filter: MailFilter,
+        limit: Int = LOCAL_SEARCH_LIMIT,
+    ): List<Email> {
+        val folderIds = if (folderId != null) {
+            listOf(folderId)
+        } else {
+            mailboxDao.searchOrder(accountId)
+                .filterNot { it.role?.trim()?.lowercase() in NOT_SEARCHED_ROLES }
+                .map { it.id }
+                .ifEmpty { listOfNotNull(mailboxDao.idForRole(accountId, "inbox")) }
+        }
+        return folderIds
+            .flatMap { boxId -> emailDao.getByMailbox(accountId, boxId) }
+            .sortedByDescending { it.sortKey }
+            .asSequence()
+            .map { it.toEmail() }
+            .filter { it.matchesFilter(filter) }
+            .take(limit)
+            .toList()
     }
 
     /** Build an FTS4 MATCH expression: each word becomes a prefix term, AND-combined ("eco* log*"). */
@@ -4400,7 +4455,7 @@ class MailRepository(
      * to be searched, and the folder list itself can be a cached fraction of the account. Only a
      * caller that knows this can put an honest count on screen.
      */
-    suspend fun search(credentials: AccountCredentials, query: SearchQuery, limit: Int = 50): MailSearchResult {
+    suspend fun search(credentials: AccountCredentials, query: SearchQuery, limit: Int = 100): MailSearchResult {
         if (query.isEmpty()) return MailSearchResult(emptyList())
         if (credentials.protocol == MailProtocol.IMAP) {
             ensureImapMailboxesCached(credentials)
@@ -4467,7 +4522,7 @@ class MailRepository(
      * Results are merged fairly per account, de-duplicated, sorted newest-first and capped at
      * [limit] — see [mergeAccountSearches].
      */
-    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 50): MailSearchResult {
+    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 100): MailSearchResult {
         if (query.isEmpty() || accounts.isEmpty()) return MailSearchResult(emptyList())
         if (accounts.size == 1) {
             val only = accounts.first()
@@ -4710,16 +4765,25 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<Email>> =
-        emailDao.observeMailboxWindow(
+    ): Flow<List<Email>> {
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
+        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
+        return emailDao.observeMailboxWindow(
             accountId = accountId,
             mailboxId = mailboxId,
-            limit = limit,
+            limit = sqlLimit,
             unread = filter.unread,
             starred = filter.starred,
             withAttachment = filter.hasAttachment,
             tagLike = filter.tag?.let(EmailKeywords::likePattern),
-        ).map { rows -> rows.map { it.toEmail() } }
+            fromQuery = fromQuery,
+            toQuery = toQuery,
+        ).map { rows ->
+            val mapped = rows.map { it.toEmail() }
+            if (toQuery != null) mapped.filter { it.matchesFilter(filter) }.take(limit) else mapped
+        }
+    }
 
     /**
      * [observeMailboxWindow] with conversation view on: the same window, one row per thread.
@@ -4740,18 +4804,27 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<InboxRow>> =
-        emailDao.observeMailboxThreadWindow(
+    ): Flow<List<InboxRow>> {
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
+        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
+        return emailDao.observeMailboxThreadWindow(
             accountId = accountId,
             mailboxId = mailboxId,
-            limit = limit,
+            limit = sqlLimit,
             unread = filter.unread,
             starred = filter.starred,
             withAttachment = filter.hasAttachment,
             tagLike = filter.tag?.let(EmailKeywords::likePattern),
+            fromQuery = fromQuery,
+            toQuery = toQuery,
         ).map { rows ->
-            rows.map { InboxRow(email = it.email.toEmail(), threadCount = it.threadCount, unread = it.threadUnread) }
+            val mapped = rows.map {
+                InboxRow(email = it.email.toEmail(), threadCount = it.threadCount, unread = it.threadUnread)
+            }
+            if (toQuery != null) mapped.filter { it.email.matchesFilter(filter) }.take(limit) else mapped
         }
+    }
 
     /**
      * [observeMailboxWindow] over every account at once: the unified inbox's flat rows.
@@ -4780,27 +4853,44 @@ class MailRepository(
      */
     fun observeUnifiedWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
         val perAccount = scopes.map { scope ->
+            val sqlLimit = if (toQuery != null) {
+                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
+            } else {
+                scope.limit
+            }
             emailDao.observeMailboxWindow(
                 accountId = scope.accountId,
                 mailboxId = scope.mailboxId,
-                limit = scope.limit,
+                limit = sqlLimit,
                 unread = filter.unread,
                 starred = filter.starred,
                 withAttachment = filter.hasAttachment,
                 tagLike = filter.tag?.let(EmailKeywords::likePattern),
+                fromQuery = fromQuery,
+                toQuery = toQuery,
             )
         }
         return combine(perAccount) { windows ->
             // Tagged from the SCOPE the flow was built from, not from a column on the row. The two
             // agree today, and taking it from the scope means they cannot start disagreeing.
             scopes.indices
-                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .flatMap { i ->
+                    val mapped = windows[i].map { it to it.toEmail() }
+                    val kept = if (toQuery != null) {
+                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
+                    } else {
+                        mapped
+                    }
+                    kept.map { (entity, email) -> Triple(scopes[i].accountId, entity, email) }
+                }
                 .sortedByDescending { it.second.sortKey }
-                .map { (account, entity) ->
+                .map { (account, entity, email) ->
                     ScopedInboxRow(
                         accountId = account,
-                        row = InboxRow(entity.toEmail(), threadCount = 1, unread = !entity.seen),
+                        row = InboxRow(email, threadCount = 1, unread = !entity.seen),
                     )
                 }
         }
@@ -4819,26 +4909,43 @@ class MailRepository(
      */
     fun observeUnifiedThreadWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
+        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
+        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
         val perAccount = scopes.map { scope ->
+            val sqlLimit = if (toQuery != null) {
+                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
+            } else {
+                scope.limit
+            }
             emailDao.observeMailboxThreadWindow(
                 accountId = scope.accountId,
                 mailboxId = scope.mailboxId,
-                limit = scope.limit,
+                limit = sqlLimit,
                 unread = filter.unread,
                 starred = filter.starred,
                 withAttachment = filter.hasAttachment,
                 tagLike = filter.tag?.let(EmailKeywords::likePattern),
+                fromQuery = fromQuery,
+                toQuery = toQuery,
             )
         }
         return combine(perAccount) { windows ->
             scopes.indices
-                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .flatMap { i ->
+                    val mapped = windows[i].map { it to it.email.toEmail() }
+                    val kept = if (toQuery != null) {
+                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
+                    } else {
+                        mapped
+                    }
+                    kept.map { (row, email) -> Triple(scopes[i].accountId, row, email) }
+                }
                 .sortedByDescending { it.second.email.sortKey }
-                .map { (account, row) ->
+                .map { (account, row, email) ->
                     ScopedInboxRow(
                         accountId = account,
                         row = InboxRow(
-                            email = row.email.toEmail(),
+                            email = email,
                             threadCount = row.threadCount,
                             unread = row.threadUnread,
                         ),

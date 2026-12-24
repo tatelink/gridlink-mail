@@ -2098,6 +2098,8 @@ private fun AccountDetailScreen(
     // it, so saving on the way out writes exactly what the button would have written.
     fun saveAccountEdits() {
         val fields = accountSaveFields(identities, account.serverIdentities, defaultIdentityId)
+        // Reflect any pasted-HTML signature split immediately in the live editor rows too.
+        identities = identities.map { it.withSplitSignature() }
         if (isImap) {
             viewModel.save(
                 accountId, accountName, server, username, password,

@@ -1,6 +1,7 @@
 package app.gridlink.ui.home
 
 import app.gridlink.core.data.account.StoredAccount
+import app.gridlink.core.data.account.StoredIdentity
 import app.gridlink.ui.gridlink.GridlinkFromAccount
 import app.gridlink.ui.gridlink.GridlinkFromIdentity
 
@@ -23,20 +24,35 @@ internal fun gridlinkFromChoices(
         .filter { signedIn(it.id) }
         .sortedBy { if (it.id == activeId) 0 else 1 }
         .mapNotNull { account ->
+            val fallback = StoredIdentity(
+                id = "account",
+                name = account.accountName,
+                email = account.username,
+                signature = account.signature,
+            ).withSplitSignature()
             val identities = account.resolvedIdentities()
                 .filter { it.email.isNotBlank() }
-                .map { identity ->
+                .map { raw ->
+                    val identity = raw.withSplitSignature()
+                    val hasOwn = identity.signature.isNotBlank() || identity.signatureHtml.isNotBlank()
                     GridlinkFromIdentity(
                         name = identity.name,
                         email = identity.email,
-                        signature = identity.signature.ifBlank { account.signature },
+                        signature = if (hasOwn) identity.signature else fallback.signature,
+                        signatureHtml = if (hasOwn) identity.signatureHtml else fallback.signatureHtml,
                     )
                 }
             if (identities.isEmpty()) return@mapNotNull null
+            val defaultEmail = account.defaultIdentity()?.email ?: identities.first().email
+            val defaultSigHtml = identities
+                .firstOrNull { it.email.equals(defaultEmail, ignoreCase = true) }
+                ?.signatureHtml
+                ?: identities.first().signatureHtml
             GridlinkFromAccount(
                 accountId = account.id,
                 label = account.label(),
                 identities = identities,
-                defaultEmail = account.defaultIdentity()?.email ?: identities.first().email,
+                defaultEmail = defaultEmail,
+                signatureHtml = defaultSigHtml,
             )
         }

@@ -59,4 +59,34 @@ class GridlinkFromChoicesTest {
         assertEquals("b@mail.test", only.identities.single().email)
         assertEquals("Account B", only.identities.single().signature)
     }
+
+    @Test fun `rich HTML signatures and pasted HTML on identities carry through to From choices`() {
+        val htmlAccount = account(
+            "corp",
+            StoredIdentity(
+                id = "1",
+                name = "Brandon",
+                email = "brandon@corp.test",
+                signature = "Brandon",
+                signatureHtml = "<table><tr><td><b>Brandon</b></td></tr></table>",
+            ),
+            StoredIdentity(
+                id = "2",
+                name = "Pasted",
+                email = "pasted@corp.test",
+                signature = "<div style=\"color:#0284c7\"><b>Pasted Corp</b></div>",
+                signatureHtml = "",
+            ),
+        )
+        val choice = gridlinkFromChoices(listOf(htmlAccount), activeId = "corp") { true }.single()
+        assertEquals(
+            "<table><tr><td><b>Brandon</b></td></tr></table>",
+            choice.identities[0].signatureHtml,
+        )
+        assertEquals(
+            "<div style=\"color:#0284c7\"><b>Pasted Corp</b></div>",
+            choice.identities[1].signatureHtml,
+        )
+        assertEquals("Pasted Corp", choice.identities[1].signature)
+    }
 }

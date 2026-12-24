@@ -132,4 +132,22 @@ class AccountEditorSaveTest {
         // A name typed into the identity itself is never overwritten.
         assertEquals("Dr. G. Kostov", mirrorAccountName(listOf(named), "gintcho@example.xyz", "", "X")[0].name)
     }
+
+    @Test fun pastedRawHtmlInSignatureField_splitsImmediatelyOnSave() {
+        val pastedHtml = "<table><tr><td><b>Acme Corp</b><br>" +
+            "<a href=\"https://acme.example\">acme.example</a></td></tr></table>"
+        val edited = StoredIdentity(
+            id = "man-html",
+            name = "Alex",
+            email = "alex@acme.example",
+            signature = pastedHtml,
+            signatureHtml = "",
+        )
+        val saved = accountSaveFields(listOf(edited), emptyList(), "man-html")
+        val savedIdentity = saved.identities.single()
+        assertEquals(pastedHtml, savedIdentity.signatureHtml)
+        assertTrue(savedIdentity.signature.contains("Acme Corp"))
+        assertFalse(savedIdentity.signature.contains("<table"))
+        assertEquals(savedIdentity.signature, saved.signature)
+    }
 }

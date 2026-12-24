@@ -15,6 +15,7 @@ import app.gridlink.core.jmap.model.EmailBodyPart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -103,8 +104,13 @@ class GridlinkFileAttacher(
     private val accounts: AccountStore,
 ) : GridlinkAttacher {
 
-    private val staged = mutableMapOf<String, EmailBodyPart>()
-    private val counter = AtomicLong(0)
+    // Process-scoped so staged files survive MainActivity recreation on rotation or fold/unfold.
+    private val staged: MutableMap<String, EmailBodyPart> get() = STAGED_PARTS
+
+    private companion object {
+        val STAGED_PARTS = ConcurrentHashMap<String, EmailBodyPart>()
+        val COUNTER = AtomicLong(0)
+    }
 
     override suspend fun stage(uri: Uri): GridlinkAttachment {
         val credentials = accounts.load() ?: error(context.getString(R.string.gl_compose_attach_no_account))
@@ -214,7 +220,7 @@ class GridlinkFileAttacher(
 
     /** Record [part] under a fresh id and return the chip that points at it. */
     private fun keep(part: EmailBodyPart, name: String, size: Long): GridlinkAttachment {
-        val id = "staged:${counter.incrementAndGet()}"
+        val id = "staged:${COUNTER.incrementAndGet()}"
         staged[id] = part
         return GridlinkAttachment(
             name = name,

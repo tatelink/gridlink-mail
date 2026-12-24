@@ -319,4 +319,88 @@ class GridlinkComposeScreenTest {
         show()
         rule.onNodeWithText("CC").assertDoesNotExist()
     }
+
+    // ---- Rich HTML Signatures & From switching ----
+
+    private val plainVsHtmlAccounts = listOf(
+        GridlinkFromAccount(
+            accountId = "plain",
+            label = "Personal",
+            identities = listOf(
+                GridlinkFromIdentity(
+                    name = "Tate",
+                    email = "tate@personal.test",
+                    signature = "Tate Personal",
+                    signatureHtml = "",
+                ),
+            ),
+            defaultEmail = "tate@personal.test",
+        ),
+        GridlinkFromAccount(
+            accountId = "corp",
+            label = "Company",
+            identities = listOf(
+                GridlinkFromIdentity(
+                    name = "Tate Corp",
+                    email = "tate@corp.test",
+                    signature = "Tate Corp",
+                    signatureHtml = "<table><tr><td><b>Tate Corp</b></td></tr></table>",
+                ),
+            ),
+            defaultEmail = "tate@corp.test",
+        ),
+    )
+
+    @Test
+    fun htmlSignatureIdentity_rendersHtmlCardWithoutPollutingBodyField_andRemoveOmitsIt() {
+        show(
+            draft = GridlinkComposeDraft.Fresh.copy(from = GridlinkFrom("corp", "tate@corp.test")),
+            fromChoices = plainVsHtmlAccounts,
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("gridlink-compose-html-signature").assertExists()
+        rule.onNodeWithText("HTML SIGNATURE").assertExists()
+        // Body editor stays completely clean of stripped plain-text signature clutter.
+        messageField().assert(hasText(""))
+
+        messageField().performTextInput("Hello from company")
+        tapSend()
+        val firstSent = sent.single().draft
+        assertEquals("Hello from company", firstSent.body)
+        assertEquals(
+            "<div class=\"gridlink_sig\">-- <br><table><tr><td><b>Tate Corp</b></td></tr></table></div>",
+            firstSent.signatureHtml,
+        )
+
+        // Tapping × removes the HTML signature for this draft.
+        rule.onNodeWithContentDescription("Remove signature from this message").performClick()
+        rule.onAllNodes(hasTestTag("gridlink-compose-html-signature")).assertCountEquals(0)
+        tapSend()
+        val secondSent = sent.last().draft
+        assertNull(secondSent.signatureHtml)
+        assertTrue(secondSent.omitHtmlSignature)
+    }
+
+    @Test
+    fun switchingFromPlainIdentityToHtmlIdentity_stripsPlainSignatureAndShowsHtmlCard() {
+        show(fromChoices = plainVsHtmlAccounts)
+        rule.waitForIdle()
+        // Initially on plain-text identity: body holds plain signature, no HTML card.
+        messageField().assert(hasText("\n\n-- \nTate Personal"))
+        rule.onAllNodes(hasTestTag("gridlink-compose-html-signature")).assertCountEquals(0)
+
+        // Switch From to HTML-signed company identity: plain tail stripped, HTML card shown.
+        rule.onNodeWithTag("gridlink-compose-from").performClick()
+        rule.onNodeWithTag("gridlink-from-1-tate@corp.test").performClick()
+        rule.waitForIdle()
+        messageField().assert(hasText(""))
+        rule.onNodeWithTag("gridlink-compose-html-signature").assertExists()
+
+        // Switch back to plain-text identity: HTML card gone, plain signature restored.
+        rule.onNodeWithTag("gridlink-compose-from").performClick()
+        rule.onNodeWithTag("gridlink-from-0-tate@personal.test").performClick()
+        rule.waitForIdle()
+        rule.onAllNodes(hasTestTag("gridlink-compose-html-signature")).assertCountEquals(0)
+        messageField().assert(hasText("\n\n-- \nTate Personal"))
+    }
 }

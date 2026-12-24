@@ -4,16 +4,23 @@ import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FilterListOff
 import androidx.compose.material.icons.outlined.MarkEmailUnread
@@ -33,10 +40,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.core.data.mail.MailFilter
@@ -117,7 +130,7 @@ fun GridlinkFilterBar(
             // second condition on, the button is no longer speaking for the tag alone, so it goes
             // back to the accent.
             activeFill = picked
-                ?.takeIf { !filter.unread && !filter.starred && !filter.hasAttachment }
+                ?.takeIf { filter.count == 1 }
                 ?.let { Color(it.tagColor.argb) },
             onClick = { open = true },
         )
@@ -186,6 +199,7 @@ private fun GridlinkFilterButton(
             style = GridlinkType.metadata,
             color = content,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -197,10 +211,12 @@ private fun GridlinkFilterButton(
  * plus signs is longer than the list column is wide and an ellipsised filter is a filter nobody can
  * identify. The empty state is the verb, not a noun: "Filter" is what tapping it does.
  */
-private fun gridlinkFilterButtonLabel(resources: Resources, filter: MailFilter, tagLabel: String?): String {
+internal fun gridlinkFilterButtonLabel(resources: Resources, filter: MailFilter, tagLabel: String?): String {
     if (filter.isEmpty) return resources.getString(R.string.gl_list_filter)
     if (filter.count > 1) return resources.getQuantityString(R.plurals.gl_list_filter_count, filter.count, filter.count)
     return when {
+        filter.hasFrom -> resources.getString(R.string.gl_list_filter_from_chip, filter.from.trim())
+        filter.hasTo -> resources.getString(R.string.gl_list_filter_to_chip, filter.to.trim())
         filter.unread -> resources.getString(R.string.gl_list_filter_unread)
         filter.starred -> resources.getString(R.string.gl_list_filter_starred)
         filter.hasAttachment -> resources.getString(R.string.gl_list_filter_attachments)
@@ -236,6 +252,20 @@ private fun GridlinkFilterSheet(
                     R.string.gl_list_filter_sheet_hint_idle
                 },
             ),
+        )
+        GridlinkSheetDivider()
+        GridlinkFilterAddressRow(
+            label = stringResource(R.string.gl_list_filter_from),
+            value = filter.from,
+            imeAction = ImeAction.Next,
+            onValueChange = { onFilter(filter.copy(from = it)) },
+        )
+        GridlinkSheetDivider()
+        GridlinkFilterAddressRow(
+            label = stringResource(R.string.gl_list_filter_to),
+            value = filter.to,
+            imeAction = ImeAction.Search,
+            onValueChange = { onFilter(filter.copy(to = it)) },
         )
         GridlinkSheetDivider()
         GridlinkFilterSheetRow(
@@ -335,29 +365,122 @@ private fun GridlinkFilterSheetRow(
     }
 }
 
+@Composable
+private fun GridlinkFilterAddressRow(
+    label: String,
+    value: String,
+    imeAction: ImeAction,
+    onValueChange: (String) -> Unit,
+) {
+    val colors = GridlinkTheme.colors
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(value, TextRange(value.length)))
+    }
+    if (fieldValue.text != value) {
+        fieldValue = TextFieldValue(value, TextRange(value.length))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = GridlinkSpacing.chrome, vertical = GridlinkSpacing.s12),
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = GridlinkType.sectionLabel,
+            color = if (value.isNotBlank()) colors.accent else colors.textSecondary,
+        )
+        Spacer(Modifier.height(GridlinkSpacing.s4))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicTextField(
+                value = fieldValue,
+                onValueChange = { next ->
+                    fieldValue = next
+                    if (next.text != value) onValueChange(next.text)
+                },
+                singleLine = true,
+                textStyle = GridlinkType.senderName.copy(color = colors.textPrimary),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    autoCorrectEnabled = false,
+                    imeAction = imeAction,
+                ),
+                modifier = Modifier.weight(1f),
+                decorationBox = { field ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (fieldValue.text.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.gl_list_filter_anyone),
+                                style = GridlinkType.senderName,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        field()
+                    }
+                },
+            )
+            if (fieldValue.text.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(GridlinkDimens.inlineDismiss)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            fieldValue = TextFieldValue()
+                            onValueChange("")
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.gl_list_filter_clear),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(FILTER_CLEAR_ICON),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Matches the sort pill's glyph, so the two read as siblings across screens. */
 private val FILTER_CHIP_ICON = 18.dp
+private val FILTER_CLEAR_ICON = 14.dp
+private const val SAVED_TAG_SLOT = 3
+private const val SAVED_FROM_SLOT = 4
+private const val SAVED_TO_SLOT = 5
 
 /**
  * Keeps the lit chips across process death, so a list that comes back narrowed comes back narrowed.
  *
  * A saver rather than `@Parcelize`: [MailFilter] lives in `core:data`, which has no business
- * knowing that one of its consumers happens to be Android UI. Three booleans and a keyword is the
- * whole of it.
+ * knowing that one of its consumers happens to be Android UI.
  *
  * ⚠️ The list is heterogeneous, so the restore casts, and the tag is saved as "" rather than null:
  * `listSaver` cannot hold a null. Adding a field means adding it at the END and reading it
  * defensively — a bundle written by the previous build comes back into this one after an update, and
  * an index that is not there must restore as "off" rather than crash the screen it is restoring.
  */
-private val GridlinkFilterSaver: Saver<MailFilter, Any> = listSaver(
-    save = { listOf(it.unread, it.starred, it.hasAttachment, it.tag.orEmpty()) },
+internal val GridlinkFilterSaver: Saver<MailFilter, Any> = listSaver(
+    save = {
+        listOf(
+            it.unread,
+            it.starred,
+            it.hasAttachment,
+            it.tag.orEmpty(),
+            it.from,
+            it.to,
+        )
+    },
     restore = {
         MailFilter(
             unread = it[0] as Boolean,
             starred = it[1] as Boolean,
             hasAttachment = it[2] as Boolean,
-            tag = (it.getOrNull(3) as? String)?.takeIf { keyword -> keyword.isNotEmpty() },
+            tag = (it.getOrNull(SAVED_TAG_SLOT) as? String)?.takeIf { keyword -> keyword.isNotEmpty() },
+            from = (it.getOrNull(SAVED_FROM_SLOT) as? String).orEmpty(),
+            to = (it.getOrNull(SAVED_TO_SLOT) as? String).orEmpty(),
         )
     },
 )
@@ -393,11 +516,26 @@ fun rememberGridlinkFilter(
  * AND, not OR: each lit chip is a further condition. "Unread" plus "Attachments" means unread mail
  * that has an attachment, which is what the pair of them reads as on screen.
  */
-fun GridlinkMessage.matchesFilter(filter: MailFilter): Boolean =
-    (!filter.unread || unread) &&
+fun GridlinkMessage.matchesFilter(filter: MailFilter): Boolean {
+    val fromNeedle = filter.from.trim()
+    val toNeedle = filter.to.trim()
+    val flagsMatch = (!filter.unread || unread) &&
         (!filter.starred || starred) &&
         (!filter.hasAttachment || hasAttachment) &&
         (filter.tag == null || filter.tag in tags)
+    val fromMatches = fromNeedle.isEmpty() ||
+        sender.contains(fromNeedle, ignoreCase = true) ||
+        address.contains(fromNeedle, ignoreCase = true)
+    val toMatches = toNeedle.isEmpty() ||
+        toLine.any { it.contains(toNeedle, ignoreCase = true) } ||
+        (
+            sentTo != null && (
+                sentTo.name.contains(toNeedle, ignoreCase = true) ||
+                    sentTo.address.contains(toNeedle, ignoreCase = true)
+                )
+            )
+    return flagsMatch && fromMatches && toMatches
+}
 
 /**
  * The lit chips as a sentence, for the empty state that has to explain itself.
