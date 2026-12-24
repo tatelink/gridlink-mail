@@ -541,6 +541,7 @@ fun GridlinkHomeHost(
             },
             onRemoveEventAttachment = davViewModel::removeAttachment,
             onDeleteEvent = davViewModel::deleteEvent,
+            onRespondToEventInvite = davViewModel::respondToEventInvite,
             undoEventDelete = davViewModel.undoableEventDelete.collectAsStateWithLifecycle().value,
             onUndoEventDelete = davViewModel::undoEventDelete,
             onUndoEventDeleteExpired = davViewModel::commitEventDelete,

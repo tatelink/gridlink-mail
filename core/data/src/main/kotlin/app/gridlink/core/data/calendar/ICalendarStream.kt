@@ -62,6 +62,8 @@ data class ParsedCalendarEvent(
      * the app name, colour and hide calendars one by one instead of merging them all.
      */
     val calendarUrl: String? = null,
+    val organizerCn: String? = null,
+    val attendees: List<Attendee> = emptyList(),
 ) {
     /** How long the event runs, or null when it had no DTEND and no DURATION. */
     val duration: Duration?
@@ -124,6 +126,8 @@ data class CalendarOccurrence(
     val seriesStart: LocalDate? = null,
     /** See [ParsedCalendarEvent.calendarUrl]. */
     val calendarUrl: String? = null,
+    val organizerCn: String? = null,
+    val attendees: List<Attendee> = emptyList(),
 )
 
 /**
@@ -317,6 +321,8 @@ object ICalendarStream {
         rrule = event.rrule.takeIf { event.recurrenceId == null },
         seriesStart = firstDay.takeIf { event.rrule != null && event.recurrenceId == null },
         calendarUrl = event.calendarUrl,
+        organizerCn = event.organizerCn,
+        attendees = event.attendees,
     )
 
     // ---- Building one event -------------------------------------------------------------------
@@ -354,6 +360,24 @@ object ICalendarStream {
             ?.takeIf { it.param("FMTTYPE")?.startsWith("text/html", ignoreCase = true) == true }
             ?.let { text(it.value) }
 
+        val organizerLine = first("ORGANIZER")
+        val attendees = lines.filter { it.name == "ATTENDEE" }.mapNotNull { line ->
+            val mail = line.value.trim().replaceFirst(Regex("(?i)^mailto:"), "").trim()
+            if (mail.isEmpty()) {
+                null
+            } else {
+                Attendee(
+                    email = mail,
+                    cn = line.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
+                    raw = line.raw,
+                    partstat = line.param("PARTSTAT")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                        ?: "NEEDS-ACTION",
+                    role = line.param("ROLE")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                        ?: "REQ-PARTICIPANT",
+                )
+            }
+        }
+
         return ParsedCalendarEvent(
             uid = uid,
             summary = text(first("SUMMARY")?.value),
@@ -372,8 +396,10 @@ object ICalendarStream {
             recurrenceId = first("RECURRENCE-ID")
                 ?.let { parseDateTime(it, resolveZone(it.param("TZID"), zones, zone)) }
                 ?.value?.toLocalDate(),
-            organizerEmail = first("ORGANIZER")?.value?.trim()
+            organizerEmail = organizerLine?.value?.trim()
                 ?.replaceFirst(Regex("(?i)^mailto:"), "")?.trim()?.takeIf { it.isNotEmpty() },
+            organizerCn = organizerLine?.param("CN")?.trim()?.takeIf { it.isNotEmpty() },
+            attendees = attendees,
             description = html ?: text(first("DESCRIPTION")?.value),
             descriptionIsHtml = html != null,
             // Event-level only: the depth filter in [parse] means a VALARM's own ATTACH (the sound

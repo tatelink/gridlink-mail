@@ -877,6 +877,8 @@ fun GridlinkRoot(
     onUndoEventDelete: () -> Unit = {},
     /** The time to ask has run out, so the delete goes to the server now. */
     onUndoEventDeleteExpired: () -> Unit = {},
+    /** RSVP directly on an invited calendar event ("ACCEPTED", "TENTATIVE", "DECLINED"). */
+    onRespondToEventInvite: ((GridlinkEvent, String) -> Unit)? = null,
     /**
      * The account's mail, or null to draw [GridlinkSample]'s. See [GridlinkMailContent], including
      * the 🔴 on why null is not the same as an empty inbox.
@@ -2631,7 +2633,7 @@ fun GridlinkRoot(
                         // which is how a repeating event's day shows no Edit while a one-off does),
                         // and a grey button on an uneditable event is a promise being broken. The
                         // object, not its id, for the contact card's reason above.
-                        onEdit = if (calendarWriter.canUpdate(current.event)) {
+                        onEdit = if (calendarWriter.canUpdate(current.event) && current.event.isSelfOrganizer) {
                             { editingEvent = it }
                         } else {
                             null
@@ -2654,6 +2656,7 @@ fun GridlinkRoot(
                         attachmentsSupported = eventAttachmentsSupported,
                         onAttachFile = onAttachEventFile,
                         onRemoveAttachment = onRemoveEventAttachment,
+                        onRespondToEventInvite = onRespondToEventInvite,
                         embedded = embedded,
                     )
                 }

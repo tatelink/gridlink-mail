@@ -6,6 +6,17 @@ import app.gridlink.ui.gridlink.GridlinkSampleContacts.GridlinkContact
 import app.gridlink.ui.gridlink.GridlinkSampleContacts.GridlinkContactSection
 import java.time.LocalDate
 
+/** RSVP status of an invited guest on a calendar event. */
+enum class GridlinkGuestStatus { GOING, MAYBE, DECLINED, WAITING }
+
+/** One invited guest on a calendar event. */
+@Immutable
+data class GridlinkGuest(
+    val email: String,
+    val name: String? = null,
+    val status: GridlinkGuestStatus = GridlinkGuestStatus.WAITING,
+)
+
 /**
  * Everything the calendar and the address book render: the account's own, or the sample, plus
  * whatever was added this run.

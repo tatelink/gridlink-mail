@@ -3,11 +3,12 @@ package app.gridlink.core.data
 import android.content.Context
 import app.gridlink.core.data.account.AccountStore
 import app.gridlink.core.data.calendar.WidgetAgendaReader
+import app.gridlink.core.data.dav.CalendarInviteMailer
 import app.gridlink.core.data.dav.DavRepository
 import app.gridlink.core.data.db.GridlinkDatabase
 import app.gridlink.core.data.mail.ImapMailService
-import app.gridlink.core.data.mail.MailboxUidValidityStore
 import app.gridlink.core.data.mail.MailRepository
+import app.gridlink.core.data.mail.MailboxUidValidityStore
 import app.gridlink.core.data.mail.OAuthTokenRefresher
 import app.gridlink.core.data.mail.SyncStateStore
 import app.gridlink.core.data.mail.WidgetInboxReader
@@ -59,6 +60,19 @@ object DataFactory {
         val imapService = ImapMailService(
             ImapClient(), SmtpClient(), OAuthTokenRefresher(OAuthClient(), accountStore), uidValidity,
         )
+        val mailRepository = MailRepository(
+            client, database.emailDao(), database.emailFtsDao(), database.emailBodyDao(),
+            database.mailboxDao(), imapService,
+            database.scheduledSendDao(), database.snoozedDao(), database.recentContactDao(),
+            accountStore,
+            outboxDao = database.outboxDao(),
+            purgeSnapshotDao = database.purgeSnapshotDao(),
+            outboxFilesDir = java.io.File(appContext.filesDir, "outbox"),
+            pgpEngine = pgpEngine,
+            settings = settings,
+            syncStateStore = SyncStateStore(appContext),
+            srvResolver = AndroidSrvResolver(),
+        )
         // Built ahead of the DataLayer because the agenda widget reads THROUGH it: occurrence
         // expansion lives in one place, and the widget must not grow a second copy of the
         // zone-widening rule (see WidgetAgendaReader).
@@ -79,21 +93,20 @@ object DataFactory {
             // The same system-resolver SRV lookup mail discovery uses, for RFC 6764 CalDAV/CardDAV
             // records. Only consulted when the account named no server of its own.
             srvResolver = AndroidSrvResolver(),
+            mailSender = CalendarInviteMailer { accountId, recipients, subject, bodyText, ics, method ->
+                val credentials = accountStore.credentials(accountId) ?: return@CalendarInviteMailer
+                mailRepository.sendCalendarInvite(
+                    credentials = credentials,
+                    recipients = recipients,
+                    subject = subject,
+                    summaryText = bodyText,
+                    ics = ics,
+                    method = method,
+                )
+            },
         )
         return DataLayer(
-            mailRepository = MailRepository(
-                client, database.emailDao(), database.emailFtsDao(), database.emailBodyDao(),
-                database.mailboxDao(), imapService,
-                database.scheduledSendDao(), database.snoozedDao(), database.recentContactDao(),
-                accountStore,
-                outboxDao = database.outboxDao(),
-                purgeSnapshotDao = database.purgeSnapshotDao(),
-                outboxFilesDir = java.io.File(appContext.filesDir, "outbox"),
-                pgpEngine = pgpEngine,
-                settings = settings,
-                syncStateStore = SyncStateStore(appContext),
-                srvResolver = AndroidSrvResolver(),
-            ),
+            mailRepository = mailRepository,
             storageRepository = StorageRepository(
                 appContext, database.emailDao(), database.emailFtsDao(), database.emailBodyDao(),
                 database.mailboxDao(), database.snoozedDao(), database.purgeSnapshotDao(),

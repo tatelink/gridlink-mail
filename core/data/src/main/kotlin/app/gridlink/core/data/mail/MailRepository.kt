@@ -5892,6 +5892,66 @@ class MailRepository(
     }
 
     /**
+     * Send an iTIP calendar invitation or update (`METHOD:REQUEST` or `METHOD:CANCEL`): a clean
+     * `text/plain` summary plus `invite.ics` (`text/calendar; method=$method; charset=UTF-8`)
+     * delivered through the persistent outbox over JMAP or SMTP.
+     */
+    suspend fun sendCalendarInvite(
+        credentials: AccountCredentials,
+        recipients: List<String>,
+        subject: String,
+        summaryText: String,
+        ics: String,
+        method: String = "REQUEST",
+    ) {
+        val cleanRecipients = recipients
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        if (cleanRecipients.isEmpty()) return
+        val normalizedMethod = method.trim().uppercase().ifEmpty { "REQUEST" }
+        val icsBytes = ics.toByteArray(Charsets.UTF_8)
+        val attachment = if (credentials.protocol == MailProtocol.IMAP) {
+            val file = java.io.File.createTempFile("gridlink-invite", ".ics").apply { writeBytes(icsBytes) }
+            EmailBodyPart(
+                partId = file.absolutePath,
+                type = "text/calendar; method=$normalizedMethod; charset=UTF-8",
+                size = icsBytes.size.toLong(),
+                name = "invite.ics",
+                disposition = "attachment",
+            )
+        } else {
+            uploadAttachment(credentials, icsBytes, "text/calendar", "invite.ics")
+        }
+        val identity = accountStore.identities(credentials.id).firstOrNull()
+        enqueueSend(
+            credentials = credentials,
+            to = cleanRecipients,
+            subject = subject,
+            body = summaryText,
+            attachments = listOf(attachment),
+            fromName = identity?.name,
+            fromEmail = identity?.email,
+        )
+    }
+
+    /** Send an iTIP `METHOD:CANCEL` notice to invited guests when an organised event is deleted. */
+    suspend fun sendCalendarCancel(
+        credentials: AccountCredentials,
+        recipients: List<String>,
+        subject: String,
+        summaryText: String,
+        ics: String,
+    ) = sendCalendarInvite(
+        credentials = credentials,
+        recipients = recipients,
+        subject = subject,
+        summaryText = summaryText,
+        ics = ics,
+        method = "CANCEL",
+    )
+
+    /**
      * Send a read receipt for a message the user has just said they are happy to acknowledge.
      *
      * Same shape as [sendCalendarReply], and for the same reasons: a short human-readable note plus

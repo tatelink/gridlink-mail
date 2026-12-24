@@ -1673,7 +1673,32 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 gridlinkInviteOf(event, ZoneId.systemDefault(), Locale.getDefault(), inviteText())
             }
         }
-        if (event != null) loadInviteConflicts(rowKey, event)
+        if (event != null) {
+            if (event.method == "REPLY" && !event.uid.isNullOrBlank()) {
+                viewModelScope.launch { recordInviteReply(credentials.id, rowKey, event) }
+            }
+            loadInviteConflicts(rowKey, event)
+        }
+    }
+
+    /**
+     * When the organiser opens an incoming `METHOD:REPLY` message, apply the attendee's updated
+     * `PARTSTAT` directly onto the matching event in our calendar and note it on the invite card.
+     */
+    private suspend fun recordInviteReply(accountId: String, rowKey: String, event: ParsedEvent) {
+        val uid = event.uid?.takeIf { it.isNotBlank() } ?: return
+        val attendee = event.attendees.firstOrNull { it.email.isNotBlank() } ?: return
+        val updated = try {
+            dav.applyAttendeeReply(accountId, uid, attendee.email, attendee.cn, attendee.partstat)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            Log.w(TAG, "invite reply tracking failed", t)
+            false
+        }
+        if (!updated || openInvite?.ownerId != rowKey) return
+        val display = attendee.cn?.takeIf { it.isNotBlank() } ?: attendee.email
+        setInvite(rowKey) { it.copy(note = text(R.string.gl_cal_invite_reply_recorded, display)) }
     }
 
     /**
@@ -1787,6 +1812,15 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                     app.getString(inviteReplyBody(partstat), cn?.takeIf { it.isNotBlank() } ?: accountEmail),
                     ics.toByteArray(Charsets.UTF_8),
                 )
+                event.uid?.takeIf { it.isNotBlank() }?.let { uid ->
+                    try {
+                        dav.applyAttendeeReply(reply.credentials.id, uid, accountEmail, cn, partstat)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "local invite reply sync failed", t)
+                    }
+                }
                 setInvite(current.id) { it.copy(response = GridlinkInviteResponse.Sent(partstat)) }
             } catch (c: CancellationException) {
                 throw c
@@ -1926,6 +1960,9 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             uid = event.uid,
             rrule = event.rrule,
             endDate = if (event.allDay) null else endAt?.toLocalDate(),
+            organizerEmail = event.organizerEmail,
+            organizerCn = event.organizerCn,
+            guests = event.attendees,
         )
         return if (outcome.succeeded) {
             calendarName?.let { text(R.string.gl_vm_invite_saved_to, it) }

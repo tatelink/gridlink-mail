@@ -731,6 +731,28 @@ class DavClient internal constructor(
     }
 
     /**
+     * Whether this server implements CalDAV Auto-Scheduling (RFC 6638), advertised via the
+     * `calendar-auto-schedule` token in the `DAV:` response header of an `OPTIONS` request.
+     */
+    suspend fun autoScheduleSupported(
+        url: String,
+        credentials: DavCredentials,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val target = url.toHttpUrlOrNull() ?: throw DavException("Bad URL: $url")
+        val request = Request.Builder()
+            .url(target)
+            .method("OPTIONS", null)
+            .header("Authorization", credentials.authorizationHeader())
+            .build()
+        call(request).use { response ->
+            if (!response.isSuccessful) return@use false
+            response.headers("DAV")
+                .flatMap { it.split(',') }
+                .any { it.trim().equals("calendar-auto-schedule", ignoreCase = true) }
+        }
+    }
+
+    /**
      * Attach a file to an existing event, the RFC 8607 way (§4.1).
      *
      * ## What the server does with this, and why it is a POST and not a PUT
