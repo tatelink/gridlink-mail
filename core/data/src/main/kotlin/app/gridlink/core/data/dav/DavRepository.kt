@@ -757,7 +757,14 @@ class DavRepository(
                 attendees = guests,
             )
             val outcome = writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
-                client.createCalendarEvent(session, jmapAccountId, event, auth)
+                // 🔴 GitHub #53: the server sends the invitations only when asked. See the param.
+                client.createCalendarEvent(
+                    session,
+                    jmapAccountId,
+                    event,
+                    auth,
+                    sendSchedulingMessages = inviteDelivery != null,
+                )
             }.savedIn(accountId, DavCollectionEntity.KIND_CALENDAR)
             if (outcome.succeeded) deliverItipIfNeeded(accountId, target, server, dav, inviteDelivery)
             return outcome
@@ -967,7 +974,14 @@ class DavRepository(
                 } else {
                     JsCalendarWrite.fitOverrides(patch, client.overridesOf(session, jmapAccountId, remoteId, auth))
                 }
-                client.updateCalendarEvent(session, jmapAccountId, remoteId, write, auth)
+                client.updateCalendarEvent(
+                    session,
+                    jmapAccountId,
+                    remoteId,
+                    write,
+                    auth,
+                    sendSchedulingMessages = effectiveGuests.isNotEmpty() && sendInvites,
+                )
                 remoteId
             }
             if (outcome.succeeded && effectiveGuests.isNotEmpty() && sendInvites) {
@@ -1159,7 +1173,13 @@ class DavRepository(
             val (session, jmapAccountId) = jmapCalendars(server, dav)
                 ?: return DavWriteOutcome(error = "This calendar is not available right now.")
             try {
-                jmapClient.destroyCalendarEvent(session, jmapAccountId, remoteId, BasicAuth(dav.username, dav.password))
+                jmapClient.destroyCalendarEvent(
+                    session,
+                    jmapAccountId,
+                    remoteId,
+                    BasicAuth(dav.username, dav.password),
+                    sendSchedulingMessages = guests.isNotEmpty() && sendInvites,
+                )
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -1278,7 +1298,8 @@ class DavRepository(
         val patch = JsCalendarWrite.patchParticipantStatus(row.raw, update.email, update.cn, update.partstat)
             ?: return false
         return writeOverJmap(accountId, server, dav) { client, session, jmapAccountId, auth ->
-            client.updateCalendarEvent(session, jmapAccountId, remoteId, patch, auth)
+            // The reply to the organizer is the whole point of an RSVP (GitHub #53).
+            client.updateCalendarEvent(session, jmapAccountId, remoteId, patch, auth, sendSchedulingMessages = true)
             remoteId
         }.succeeded
     }

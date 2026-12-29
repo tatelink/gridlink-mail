@@ -2049,6 +2049,7 @@ class JmapClient internal constructor(
         accountId: String,
         event: JsonObject,
         auth: JmapAuth,
+        sendSchedulingMessages: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             putJsonArray("using") {
@@ -2060,6 +2061,7 @@ class JmapClient internal constructor(
                     add("CalendarEvent/set")
                     addJsonObject {
                         put("accountId", accountId)
+                        if (sendSchedulingMessages) put("sendSchedulingMessages", true)
                         putJsonObject("create") { put(EVENT_CREATE_ID, event) }
                     }
                     add("cx0")
@@ -2092,6 +2094,7 @@ class JmapClient internal constructor(
         eventId: String,
         patch: Map<String, JsonElement>,
         auth: JmapAuth,
+        sendSchedulingMessages: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             putJsonArray("using") {
@@ -2103,6 +2106,7 @@ class JmapClient internal constructor(
                     add("CalendarEvent/set")
                     addJsonObject {
                         put("accountId", accountId)
+                        if (sendSchedulingMessages) put("sendSchedulingMessages", true)
                         putJsonObject("update") {
                             putJsonObject(eventId) { patch.forEach { (k, v) -> put(k, v) } }
                         }
@@ -2186,6 +2190,7 @@ class JmapClient internal constructor(
         accountId: String,
         eventId: String,
         auth: JmapAuth,
+        sendSchedulingMessages: Boolean = false,
     ): Unit = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             putJsonArray("using") {
@@ -2197,6 +2202,7 @@ class JmapClient internal constructor(
                     add("CalendarEvent/set")
                     addJsonObject {
                         put("accountId", accountId)
+                        if (sendSchedulingMessages) put("sendSchedulingMessages", true)
                         putJsonArray("destroy") { add(eventId) }
                     }
                     add("cx2")
