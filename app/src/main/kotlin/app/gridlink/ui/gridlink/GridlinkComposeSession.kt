@@ -50,7 +50,9 @@ data class LiveComposeEdits(
     val ccInput: String = "",
     val bcc: List<GridlinkContact> = emptyList(),
     val bccInput: String = "",
+    /** The CC line is showing (it stays open while empty once the user asked for it). */
     val ccBccOpen: Boolean = false,
+    val bccOpen: Boolean = false,
     val subject: String = "",
     val subjectSelectionStart: Int = subject.length,
     val subjectSelectionEnd: Int = subject.length,
@@ -78,6 +80,8 @@ data class LiveComposeEdits(
                 toSelectionEnd = draft.recipientQuery.length,
                 cc = draft.cc,
                 ccBccOpen = draft.cc.isNotEmpty(),
+                bcc = draft.bcc,
+                bccOpen = draft.bcc.isNotEmpty(),
                 subject = draft.subject,
                 subjectSelectionStart = draft.subject.length,
                 subjectSelectionEnd = draft.subject.length,
@@ -256,6 +260,7 @@ internal object GridlinkComposeSessionCodec {
             put("bcc", encodeContacts(edits.bcc))
             put("bccInput", edits.bccInput)
             put("ccBccOpen", edits.ccBccOpen)
+            put("bccOpen", edits.bccOpen)
             put("subject", edits.subject)
             put("subjectSelectionStart", edits.subjectSelectionStart)
             put("subjectSelectionEnd", edits.subjectSelectionEnd)
@@ -294,6 +299,7 @@ internal object GridlinkComposeSessionCodec {
                 bcc = decodeContacts(obj.arrayOrNull("bcc")),
                 bccInput = obj.string("bccInput").orEmpty(),
                 ccBccOpen = obj.bool("ccBccOpen"),
+                bccOpen = obj.bool("bccOpen"),
                 subject = subject,
                 subjectSelectionStart = obj.int("subjectSelectionStart", subject.length).coerceIn(0, subject.length),
                 subjectSelectionEnd = obj.int("subjectSelectionEnd", subject.length).coerceIn(0, subject.length),
@@ -326,6 +332,7 @@ internal object GridlinkComposeSessionCodec {
             put("from", draft.from?.let(::encodeFrom) ?: JsonNull)
             putNullableString("draftAccountId", draft.draftAccountId)
             put("cc", encodeContacts(draft.cc))
+            put("bcc", encodeContacts(draft.bcc))
             put("inReplyTo", encodeStrings(draft.inReplyTo))
             put("references", encodeStrings(draft.references))
             put("pictures", encodePictures(draft.pictures))
@@ -347,6 +354,7 @@ internal object GridlinkComposeSessionCodec {
             from = obj.objOrNull("from")?.let(::decodeFrom),
             draftAccountId = obj.nullableString("draftAccountId"),
             cc = decodeContacts(obj.arrayOrNull("cc")),
+            bcc = decodeContacts(obj.arrayOrNull("bcc")),
             inReplyTo = decodeStrings(obj.arrayOrNull("inReplyTo")),
             references = decodeStrings(obj.arrayOrNull("references")),
             pictures = decodePictures(obj.arrayOrNull("pictures")),

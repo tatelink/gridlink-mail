@@ -284,6 +284,7 @@ class GridlinkOutboxSender(
             fromEmail = origin.fromEmail,
             to = draft.recipients.map { it.email },
             cc = draft.cc.map { it.email },
+            bcc = draft.bcc.map { it.email },
             // Threads the answer under the original on both engines (JMAP sets the Email's
             // inReplyTo/references, SMTP writes the headers), and a reply closed to Drafts and sent
             // later still threads.
@@ -326,7 +327,7 @@ class GridlinkOutboxSender(
         // message, not about the address: someone recalled and retyped is still someone this user
         // was writing to, and the alternative is that the address they most recently used is the one
         // the field is slowest to learn.
-        runCatching { repository.rememberRecipients((draft.recipients + draft.cc).map { it.email }) }
+        runCatching { repository.rememberRecipients((draft.recipients + draft.cc + draft.bcc).map { it.email }) }
         return {
             // Row first, worker second, matching the order the stock composer uses: the row is the
             // user-visible artifact, and if the cancel turns out to be a no-op a later worker run
@@ -340,7 +341,8 @@ class GridlinkOutboxSender(
         val draft = request.draft
         val origin = origin(draft) ?: error(context.getString(R.string.gl_thread_send_no_account_draft))
         val credentials = origin.credentials
-        val emptied = draft.recipients.isEmpty() && draft.cc.isEmpty() && draft.subject.isBlank() &&
+        val emptied = draft.recipients.isEmpty() && draft.cc.isEmpty() && draft.bcc.isEmpty() &&
+            draft.subject.isBlank() &&
             draft.body.isBlank() && draft.pictures.isEmpty() && draft.attachments.isEmpty()
         if (emptied) {
             // The composer only reports an empty draft when there IS a server copy to retire
@@ -360,6 +362,7 @@ class GridlinkOutboxSender(
             fromEmail = origin.fromEmail,
             to = draft.recipients.map { it.email },
             cc = draft.cc.map { it.email },
+            bcc = draft.bcc.map { it.email },
             // Threads the answer under the original on both engines (JMAP sets the Email's
             // inReplyTo/references, SMTP writes the headers), and a reply closed to Drafts and sent
             // later still threads.
@@ -416,6 +419,7 @@ class GridlinkOutboxSender(
                 accountId = origin.credentials.id,
                 recipients = draft.recipients.joinToString(",") { it.email },
                 cc = draft.cc.joinToString(",") { it.email }.ifBlank { null },
+                bcc = draft.bcc.joinToString(",") { it.email }.ifBlank { null },
                 subject = draft.subject,
                 textBody = gridlinkQuotedPlain(formattedPlain(formatted) + plainSig, draft.quoted),
                 htmlBody = gridlinkQuotedHtml(

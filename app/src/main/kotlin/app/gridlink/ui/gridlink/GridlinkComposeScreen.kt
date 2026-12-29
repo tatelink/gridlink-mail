@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -247,8 +248,25 @@ fun GridlinkComposeScreen(
     val mailRepository = container?.mailRepository
     var focused by remember(sessionKey, draft) { mutableStateOf(initialEdits.focused) }
     var recipients by remember(sessionKey, draft) { mutableStateOf(initialEdits.recipients) }
-    // CC arrives filled only from a reply-all or a resumed draft, and can only be trimmed here.
+    // CC and BCC (support 12-28-2026, Andre): filled by a reply-all, a resumed draft or a mailto:
+    // link, and opened by hand from the Cc / Bcc buttons on the TO line. A line the user opened
+    // stays open while empty, so the caret they asked for does not vanish under them.
     var cc by remember(sessionKey, draft) { mutableStateOf(initialEdits.cc) }
+    var bcc by remember(sessionKey, draft) { mutableStateOf(initialEdits.bcc) }
+    var ccOpen by remember(sessionKey, draft) {
+        mutableStateOf(initialEdits.ccBccOpen || initialEdits.cc.isNotEmpty() || initialEdits.ccInput.isNotEmpty())
+    }
+    var bccOpen by remember(sessionKey, draft) {
+        mutableStateOf(initialEdits.bccOpen || initialEdits.bcc.isNotEmpty() || initialEdits.bccInput.isNotEmpty())
+    }
+    var ccQuery by remember(sessionKey, draft) {
+        mutableStateOf(TextFieldValue(initialEdits.ccInput, TextRange(initialEdits.ccInput.length)))
+    }
+    var bccQuery by remember(sessionKey, draft) {
+        mutableStateOf(TextFieldValue(initialEdits.bccInput, TextRange(initialEdits.bccInput.length)))
+    }
+    // A line just opened from its button takes the caret once it exists (see the effect below).
+    var focusOpened by remember(sessionKey, draft) { mutableStateOf<GridlinkComposeField?>(null) }
     var attachments by remember(sessionKey, draft) { mutableStateOf(initialEdits.attachments) }
     var scheduling by remember(sessionKey, draft) { mutableStateOf(initialEdits.scheduling) }
     // Who this goes out as. The draft's own value until the user picks, so an untouched From never
@@ -348,7 +366,11 @@ fun GridlinkComposeScreen(
             toSelectionStart = query.selection.start,
             toSelectionEnd = query.selection.end,
             cc = cc,
-            ccBccOpen = cc.isNotEmpty(),
+            ccInput = ccQuery.text,
+            bcc = bcc,
+            bccInput = bccQuery.text,
+            ccBccOpen = ccOpen,
+            bccOpen = bccOpen,
             subject = subject.text,
             subjectSelectionStart = subject.selection.start,
             subjectSelectionEnd = subject.selection.end,
@@ -444,6 +466,8 @@ fun GridlinkComposeScreen(
      * than that (never enlarged).
      */
     val toFocus = remember { FocusRequester() }
+    val ccFocus = remember { FocusRequester() }
+    val bccFocus = remember { FocusRequester() }
     val subjectFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -825,6 +849,43 @@ fun GridlinkComposeScreen(
         return true
     }
 
+    /** [commitTypedRecipient] for the CC or BCC line. */
+    fun commitTypedCopy(blind: Boolean): Boolean {
+        val line = if (blind) bccQuery else ccQuery
+        val typed = gridlinkTypedRecipient(line.text) ?: return false
+        if (blind) {
+            if (bcc.none { it.email.equals(typed.email, ignoreCase = true) }) bcc = bcc + typed
+            bccQuery = TextFieldValue()
+        } else {
+            if (cc.none { it.email.equals(typed.email, ignoreCase = true) }) cc = cc + typed
+            ccQuery = TextFieldValue()
+        }
+        return true
+    }
+
+    /** The TO line's space-and-comma rule, for the CC or BCC line. */
+    fun onCopyQuery(blind: Boolean, next: TextFieldValue) {
+        val ends = next.text.lastOrNull()
+        val typed = if (ends == ' ' || ends == ',') gridlinkTypedRecipient(next.text.dropLast(1)) else null
+        if (typed == null) {
+            if (blind) bccQuery = next else ccQuery = next
+            return
+        }
+        if (blind) {
+            if (bcc.none { it.email.equals(typed.email, ignoreCase = true) }) bcc = bcc + typed
+            bccQuery = TextFieldValue()
+        } else {
+            if (cc.none { it.email.equals(typed.email, ignoreCase = true) }) cc = cc + typed
+            ccQuery = TextFieldValue()
+        }
+    }
+
+    /** [list] with a half-typed address in [typedText] folded in, as [sendRequest] does for TO. */
+    fun withTyped(list: List<GridlinkContact>, typedText: String): List<GridlinkContact> {
+        val typed = gridlinkTypedRecipient(typedText) ?: return list
+        return if (list.any { it.email.equals(typed.email, ignoreCase = true) }) list else list + typed
+    }
+
     /**
      * What was actually on screen when send was tapped, edits and all.
      *
@@ -845,7 +906,8 @@ fun GridlinkComposeScreen(
         return GridlinkComposeRequest(
             draft = draft.copy(
                 recipients = outgoing,
-                cc = cc,
+                cc = withTyped(cc, ccQuery.text),
+                bcc = withTyped(bcc, bccQuery.text),
                 recipientQuery = if (typed == null) query.text else "",
                 subject = subject.text,
                 body = body.text,
@@ -874,6 +936,9 @@ fun GridlinkComposeScreen(
     fun closeRequest(): GridlinkComposeRequest? {
         val untouched = recipients == draft.recipients &&
             cc == draft.cc &&
+            bcc == draft.bcc &&
+            ccQuery.text.isEmpty() &&
+            bccQuery.text.isEmpty() &&
             query.text == draft.recipientQuery &&
             subject.text == draft.subject &&
             body.text == draft.body &&
@@ -887,7 +952,7 @@ fun GridlinkComposeScreen(
         if (untouched) return null
         val request = sendRequest()
         val content = request.draft
-        val empty = content.recipients.isEmpty() && content.cc.isEmpty() &&
+        val empty = content.recipients.isEmpty() && content.cc.isEmpty() && content.bcc.isEmpty() &&
             content.recipientQuery.isBlank() && content.subject.isBlank() &&
             content.body.isBlank() && content.pictures.isEmpty() && content.attachments.isEmpty()
         if (empty && content.draftEmailId == null) return null
@@ -979,8 +1044,13 @@ fun GridlinkComposeScreen(
         .collectAsState(initial = false)
     // ⚠️ Keyed on the query TEXT, not on the TextFieldValue: moving the caret through an address
     // already typed would otherwise re-run the whole lookup on every arrow key.
-    LaunchedEffect(query.text, deviceContacts, mailRepository) {
-        val typed = query.text.trim()
+    val lookupText = when (focused) {
+        GridlinkComposeField.CC -> ccQuery.text
+        GridlinkComposeField.BCC -> bccQuery.text
+        else -> query.text
+    }
+    LaunchedEffect(lookupText, deviceContacts, mailRepository) {
+        val typed = lookupText.trim()
         val repo = mailRepository
         if (typed.isEmpty() || repo == null) {
             suggested = emptyList()
@@ -1022,11 +1092,24 @@ fun GridlinkComposeScreen(
         withFrameNanos { }
         when (initialEdits.focused) {
             GridlinkComposeField.TO -> toFocus.requestFocus()
+            GridlinkComposeField.CC -> if (ccOpen) ccFocus.requestFocus() else toFocus.requestFocus()
+            GridlinkComposeField.BCC -> if (bccOpen) bccFocus.requestFocus() else toFocus.requestFocus()
             GridlinkComposeField.SUBJECT -> subjectFocus.requestFocus()
             GridlinkComposeField.BODY -> bodyFocus.requestFocus()
             GridlinkComposeField.NONE -> return@LaunchedEffect
         }
         keyboard?.show()
+    }
+
+    LaunchedEffect(focusOpened) {
+        val target = focusOpened ?: return@LaunchedEffect
+        withFrameNanos { }
+        when (target) {
+            GridlinkComposeField.CC -> ccFocus.requestFocus()
+            GridlinkComposeField.BCC -> bccFocus.requestFocus()
+            else -> Unit
+        }
+        focusOpened = null
     }
 
     GridlinkBackground(modifier = modifier) {
@@ -1199,17 +1282,21 @@ fun GridlinkComposeScreen(
                         // second, and walking to SUBJECT here would make two recipients a four-tap job.
                         onNext = { if (!commitTypedRecipient()) subjectFocus.requestFocus() },
                         onRemove = { gone -> recipients = recipients.filterNot { it.id == gone.id } },
+                        trailing = {
+                            GridlinkCopyButtons(
+                                showCc = !ccOpen,
+                                showBcc = !bccOpen,
+                                onCc = {
+                                    ccOpen = true
+                                    focusOpened = GridlinkComposeField.CC
+                                },
+                                onBcc = {
+                                    bccOpen = true
+                                    focusOpened = GridlinkComposeField.BCC
+                                },
+                            )
+                        },
                     )
-                    // CC only when there is one: a reply-all keeps the people who were copied as
-                    // copied, and a resumed draft keeps the CC it was saved with. Nothing adds to it
-                    // here; a chip comes off with its x like one in TO.
-                    if (cc.isNotEmpty()) {
-                        GridlinkFormDivider()
-                        GridlinkCcField(
-                            cc = cc,
-                            onRemove = { gone -> cc = cc.filterNot { it.id == gone.id } },
-                        )
-                    }
                     // Suggestions live inside the field's own block, above the divider that closes
                     // it, because they are part of answering "who" and not a separate section. The
                     // divider under them is therefore the field's divider, arriving later.
@@ -1223,7 +1310,7 @@ fun GridlinkComposeScreen(
                             book = LocalGridlinkBook.current.contacts,
                             suggested = suggested,
                         ),
-                        already = recipients,
+                        already = recipients + cc + bcc,
                     )
                     suggestions.forEach { contact ->
                         GridlinkSuggestionRow(
@@ -1254,6 +1341,64 @@ fun GridlinkComposeScreen(
                                 onClick = { commitTypedRecipient() },
                             )
                         }
+                    // CC and BCC lines, each once opened (or filled by a reply-all, a draft or a
+                    // link). Same chips, separators, suggestions and typed-address row as TO.
+                    if (ccOpen) {
+                        GridlinkFormDivider()
+                        GridlinkRecipientField(
+                            label = stringResource(R.string.compose_cc),
+                            recipients = cc,
+                            query = ccQuery,
+                            onQueryChange = { onCopyQuery(blind = false, next = it) },
+                            focusRequester = ccFocus,
+                            onFocused = { focused = GridlinkComposeField.CC },
+                            onNext = {
+                                if (!commitTypedCopy(blind = false)) {
+                                    (if (bccOpen) bccFocus else subjectFocus).requestFocus()
+                                }
+                            },
+                            onRemove = { gone -> cc = cc.filterNot { it.id == gone.id } },
+                        )
+                        GridlinkCopySuggestions(
+                            query = ccQuery.text,
+                            people = gridlinkRecipientCandidates(
+                                book = LocalGridlinkBook.current.contacts,
+                                suggested = suggested,
+                            ),
+                            already = recipients + cc + bcc,
+                            onPick = { contact ->
+                                cc = cc + contact
+                                ccQuery = TextFieldValue()
+                            },
+                            onCommitTyped = { commitTypedCopy(blind = false) },
+                        )
+                    }
+                    if (bccOpen) {
+                        GridlinkFormDivider()
+                        GridlinkRecipientField(
+                            label = stringResource(R.string.compose_bcc),
+                            recipients = bcc,
+                            query = bccQuery,
+                            onQueryChange = { onCopyQuery(blind = true, next = it) },
+                            focusRequester = bccFocus,
+                            onFocused = { focused = GridlinkComposeField.BCC },
+                            onNext = { if (!commitTypedCopy(blind = true)) subjectFocus.requestFocus() },
+                            onRemove = { gone -> bcc = bcc.filterNot { it.id == gone.id } },
+                        )
+                        GridlinkCopySuggestions(
+                            query = bccQuery.text,
+                            people = gridlinkRecipientCandidates(
+                                book = LocalGridlinkBook.current.contacts,
+                                suggested = suggested,
+                            ),
+                            already = recipients + cc + bcc,
+                            onPick = { contact ->
+                                bcc = bcc + contact
+                                bccQuery = TextFieldValue()
+                            },
+                            onCommitTyped = { commitTypedCopy(blind = true) },
+                        )
+                    }
                     GridlinkFormDivider()
 
                     GridlinkFormTextRow(
@@ -1654,7 +1799,7 @@ fun GridlinkComposeScreen(
 // ---------------------------------------------------------------------------------------------
 
 /** Which field owns the caret, and therefore whether the keyboard is up. */
-enum class GridlinkComposeField { NONE, TO, SUBJECT, BODY }
+enum class GridlinkComposeField { NONE, TO, CC, BCC, SUBJECT, BODY }
 
 /**
  * One file riding along with a draft or hanging off an open message. [size] is pre-formatted:
@@ -1762,6 +1907,8 @@ data class GridlinkComposeDraft(
      * ordinary case, and then the composer draws no CC row at all.
      */
     val cc: List<GridlinkContact> = emptyList(),
+    /** BCC (support 12-28-2026, Andre): blind copies, sent but never shown to other recipients. */
+    val bcc: List<GridlinkContact> = emptyList(),
     /**
      * The Message-ID(s) this answers and the conversation's References (RFC 5322 section 3.6.4).
      * Set by a reply from the original ([gridlinkAddressedReply]) and carried through send, Send
@@ -2252,6 +2399,8 @@ private fun GridlinkRecipientField(
     onNext: () -> Unit,
     onRemove: (GridlinkContact) -> Unit,
     modifier: Modifier = Modifier,
+    label: String = stringResource(R.string.compose_to),
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = GridlinkTheme.colors
     Column(
@@ -2262,12 +2411,21 @@ private fun GridlinkRecipientField(
                 vertical = GridlinkSpacing.s12,
             ),
     ) {
-        Text(
-            text = stringResource(R.string.compose_to).uppercase(),
-            style = GridlinkType.sectionLabel,
-            color = colors.textSecondary,
-        )
-        Spacer(Modifier.height(GridlinkSpacing.s8))
+        // The label row keeps one height whether or not the Cc / Bcc buttons sit in it, so opening
+        // both lines (which removes the buttons) does not nudge the TO chips up.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().heightIn(min = COPY_BUTTON_HEIGHT),
+        ) {
+            Text(
+                text = label.uppercase(),
+                style = GridlinkType.sectionLabel,
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            trailing?.invoke()
+        }
+        Spacer(Modifier.height(GridlinkSpacing.s4))
         // A FlowRow, not a Row: a reply-all opens with several chips, and in a Row they pushed the
         // caret (and the last of themselves) off the right edge. They wrap onto the next line now.
         FlowRow(
@@ -2311,42 +2469,58 @@ private fun GridlinkRecipientField(
 
 private val RECIPIENT_FIELD_MIN_WIDTH = 96.dp
 
+private val COPY_BUTTON_HEIGHT = 28.dp
+
 /**
- * CC: the same caps label and chips as TO, without a caret. It exists for what a reply-all or a
- * resumed draft brings in, and only while there is something in it.
+ * The small Cc and Bcc buttons on the right of the TO label (support 12-28-2026, mockup option A,
+ * the Gmail / Outlook pattern). Each opens its line and disappears once that line is open.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GridlinkCcField(
-    cc: List<GridlinkContact>,
-    onRemove: (GridlinkContact) -> Unit,
-    modifier: Modifier = Modifier,
+private fun GridlinkCopyButtons(
+    showCc: Boolean,
+    showBcc: Boolean,
+    onCc: () -> Unit,
+    onBcc: () -> Unit,
 ) {
-    val colors = GridlinkTheme.colors
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                horizontal = GridlinkSpacing.rowHorizontal,
-                vertical = GridlinkSpacing.s12,
-            ),
-    ) {
-        Text(
-            text = stringResource(R.string.compose_cc).uppercase(),
-            style = GridlinkType.sectionLabel,
-            color = colors.textSecondary,
-        )
-        Spacer(Modifier.height(GridlinkSpacing.s8))
-        FlowRow(verticalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8)) {
-            cc.forEach { contact ->
-                GridlinkRecipientChip(
-                    contact = contact,
-                    onRemove = { onRemove(contact) },
-                    modifier = Modifier.padding(end = GridlinkSpacing.s8),
-                )
-            }
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(GridlinkSpacing.s8)) {
+        if (showCc) GridlinkCopyButton(stringResource(R.string.compose_cc), onCc)
+        if (showBcc) GridlinkCopyButton(stringResource(R.string.compose_bcc), onBcc)
     }
+}
+
+@Composable
+private fun GridlinkCopyButton(text: String, onClick: () -> Unit) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(COPY_BUTTON_HEIGHT)
+            .clip(shape)
+            .background(colors.selection)
+            .border(1.dp, colors.accent.copy(alpha = 0.35f), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = GridlinkSpacing.s12),
+    ) {
+        Text(text = text, style = GridlinkType.chip, color = colors.accent)
+    }
+}
+
+/** The suggestion rows and the typed-address row under a CC or BCC line, as TO has. */
+@Composable
+private fun GridlinkCopySuggestions(
+    query: String,
+    people: List<GridlinkContact>,
+    already: List<GridlinkContact>,
+    onPick: (GridlinkContact) -> Unit,
+    onCommitTyped: () -> Unit,
+) {
+    gridlinkRecipientSuggestions(query = query, people = people, already = already).forEach { contact ->
+        GridlinkSuggestionRow(contact = contact, match = query, onClick = { onPick(contact) })
+    }
+    gridlinkTypedRecipient(query)
+        ?.takeIf { typed -> already.none { it.email.equals(typed.email, ignoreCase = true) } }
+        ?.let { typed -> GridlinkTypedRecipientRow(address = typed.email, onClick = onCommitTyped) }
 }
 
 /**

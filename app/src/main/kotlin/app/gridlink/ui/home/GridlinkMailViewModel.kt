@@ -2490,6 +2490,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                         email = address.email,
                     )
                 },
+                // And its blind copies: a draft is the sender's own copy, so BCC is stored on it.
+                bcc = email.bcc.filter { it.email.isNotBlank() }.map { address ->
+                    gridlinkTypedRecipient(address.email) ?: GridlinkContact(
+                        id = "typed:${address.email.lowercase()}",
+                        given = "",
+                        family = address.email,
+                        role = "",
+                        email = address.email,
+                    )
+                },
                 inReplyTo = email.inReplyTo,
                 references = email.references,
                 quoted = null,
