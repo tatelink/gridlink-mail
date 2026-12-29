@@ -1139,6 +1139,32 @@ class DavRepository(
         return DavWriteOutcome(href = href)
     }
 
+    /** [deleteEvent]'s JMAP half: null when the server destroyed it, else the failure to report. */
+    private suspend fun destroyOverJmap(
+        server: String,
+        dav: DavCredentials,
+        remoteId: String,
+        notifyGuests: Boolean,
+    ): DavWriteOutcome? {
+        val jmapClient = jmap ?: return DavWriteOutcome(error = "This calendar is not available right now.")
+        val (session, jmapAccountId) = jmapCalendars(server, dav)
+            ?: return DavWriteOutcome(error = "This calendar is not available right now.")
+        return try {
+            jmapClient.destroyCalendarEvent(
+                session,
+                jmapAccountId,
+                remoteId,
+                BasicAuth(dav.username, dav.password),
+                sendSchedulingMessages = notifyGuests,
+            )
+            null
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            DavWriteOutcome(error = describeJmap(e))
+        }
+    }
+
     /**
      * Remove a whole event (every occurrence, when it repeats) from the server, then from the cache.
      *
@@ -1169,22 +1195,8 @@ class DavRepository(
 
         val remoteId = row.remoteId
         if (remoteId != null) {
-            val jmapClient = jmap ?: return DavWriteOutcome(error = "This calendar is not available right now.")
-            val (session, jmapAccountId) = jmapCalendars(server, dav)
-                ?: return DavWriteOutcome(error = "This calendar is not available right now.")
-            try {
-                jmapClient.destroyCalendarEvent(
-                    session,
-                    jmapAccountId,
-                    remoteId,
-                    BasicAuth(dav.username, dav.password),
-                    sendSchedulingMessages = guests.isNotEmpty() && sendInvites,
-                )
-            } catch (c: CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                return DavWriteOutcome(error = describeJmap(e))
-            }
+            destroyOverJmap(server, dav, remoteId, notifyGuests = guests.isNotEmpty() && sendInvites)
+                ?.let { return it }
         } else {
             try {
                 client.delete(row.collectionUrl, href, dav, row.etag)

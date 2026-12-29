@@ -10,24 +10,25 @@ import org.junit.Test
 class EmailLinkifyTest {
 
     @Test fun bareUrlInPlainTextBecomesALink() {
+        val url = "https://github.com/tatelink/gridlink-mail/releases/tag/v2.1.14"
         assertEquals(
-            """<pre class="plain">See <a href="https://github.com/tatelink/gridlink-mail/releases/tag/v2.1.14">https://github.com/tatelink/gridlink-mail/releases/tag/v2.1.14</a> now</pre>""",
-            linkifyHtml("""<pre class="plain">See https://github.com/tatelink/gridlink-mail/releases/tag/v2.1.14 now</pre>"""),
+            """<pre class="plain">See <a href="$url">$url</a> now</pre>""",
+            linkifyHtml("""<pre class="plain">See $url now</pre>"""),
         )
     }
 
     @Test fun sentencePunctuationStaysOutside() {
+        val a = "https://example.com/a"
+        val b = "https://example.com/b"
         assertEquals(
-            """Go to <a href="https://example.com/a">https://example.com/a</a>. Then (<a href="https://example.com/b">https://example.com/b</a>), done""",
-            linkifyHtml("""Go to https://example.com/a. Then (https://example.com/b), done"""),
+            """Go to <a href="$a">$a</a>. Then (<a href="$b">$b</a>), done""",
+            linkifyHtml("""Go to $a. Then ($b), done"""),
         )
     }
 
     @Test fun balancedParenthesisInsideTheUrlIsKept() {
-        assertEquals(
-            """<a href="https://en.wikipedia.org/wiki/Mail_(protocol)">https://en.wikipedia.org/wiki/Mail_(protocol)</a>""",
-            linkifyHtml("""https://en.wikipedia.org/wiki/Mail_(protocol)"""),
-        )
+        val url = "https://en.wikipedia.org/wiki/Mail_(protocol)"
+        assertEquals("""<a href="$url">$url</a>""", linkifyHtml(url))
     }
 
     @Test fun escapedAmpersandIsPartOfTheUrl() {
