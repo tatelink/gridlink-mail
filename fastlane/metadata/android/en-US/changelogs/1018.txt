@@ -1,0 +1,7 @@
+Gridlink Mail 2.1.15.
+
+- Cc and Bcc: add copy and blind copy recipients in the composer, also from mailto links.
+- Accounts: drag to reorder, or long-press for Move to top / up / down. A new switch hides All inboxes.
+- Search in All inboxes now covers every account.
+- Links in plain-text and HTML emails are now tappable.
+- Fixes: drafts no longer vanish when you rotate the phone, and calendar invites now reach guests on Stalwart servers.
