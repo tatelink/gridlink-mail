@@ -163,7 +163,9 @@ class GridlinkComposeSession(private val savedStateHandle: SavedStateHandle = Sa
 
     /** Mirrors an edit from the composer into memory and [SavedStateHandle]. */
     fun updateEdits(edits: LiveComposeEdits) {
-        if (edits.sessionNonce != sessionNonce) return
+        // A composer leaving after close/send flushes its last edits; a cleared session keeps none.
+        if (edits.sessionNonce != sessionNonce || composing == null) return
+        if (edits == liveEdits) return
         liveEdits = edits
         savedStateHandle[KEY_EDITS] = GridlinkComposeSessionCodec.encodeEdits(edits)
     }

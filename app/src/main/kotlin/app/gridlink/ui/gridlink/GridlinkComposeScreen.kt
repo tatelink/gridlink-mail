@@ -59,9 +59,9 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -332,33 +333,43 @@ fun GridlinkComposeScreen(
     var bodyColumnPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
-    SideEffect {
-        activeSession.updateEdits(
-            LiveComposeEdits(
-                sessionNonce = sessionKey,
-                from = from,
-                recipients = recipients,
-                toInput = query.text,
-                toSelectionStart = query.selection.start,
-                toSelectionEnd = query.selection.end,
-                cc = cc,
-                ccBccOpen = cc.isNotEmpty(),
-                subject = subject.text,
-                subjectSelectionStart = subject.selection.start,
-                subjectSelectionEnd = subject.selection.end,
-                bodyText = body.text,
-                bodySelectionStart = body.selection.start,
-                bodySelectionEnd = body.selection.end,
-                bodySpans = bodySpans,
-                pictures = pictures,
-                attachments = attachments,
-                omitHtmlSignature = omitHtmlSignature,
-                seededSignature = seededSignature,
-                signatureEvaluated = signatureEvaluated,
-                focused = focused,
-                scheduling = scheduling,
-            ),
+    // 🔴 Support 12-28-2026 (Jimmy, 2.1.14): a snapshotFlow, NOT a SideEffect. A SideEffect only
+    // runs when THIS scope recomposes, and typing in the body recomposes only the field's own scope
+    // inside [GridlinkBackground], so the session kept the text from the moment the composer opened
+    // and every rotation or fold restored an empty message. snapshotFlow observes every state the
+    // builder reads, wherever it is drawn, and the onDispose flush catches the last keystroke
+    // before the Activity goes away.
+    val currentEdits: () -> LiveComposeEdits = {
+        LiveComposeEdits(
+            sessionNonce = sessionKey,
+            from = from,
+            recipients = recipients,
+            toInput = query.text,
+            toSelectionStart = query.selection.start,
+            toSelectionEnd = query.selection.end,
+            cc = cc,
+            ccBccOpen = cc.isNotEmpty(),
+            subject = subject.text,
+            subjectSelectionStart = subject.selection.start,
+            subjectSelectionEnd = subject.selection.end,
+            bodyText = body.text,
+            bodySelectionStart = body.selection.start,
+            bodySelectionEnd = body.selection.end,
+            bodySpans = bodySpans,
+            pictures = pictures,
+            attachments = attachments,
+            omitHtmlSignature = omitHtmlSignature,
+            seededSignature = seededSignature,
+            signatureEvaluated = signatureEvaluated,
+            focused = focused,
+            scheduling = scheduling,
         )
+    }
+    LaunchedEffect(activeSession, sessionKey, draft) {
+        snapshotFlow { currentEdits() }.collect { activeSession.updateEdits(it) }
+    }
+    DisposableEffect(activeSession, sessionKey, draft) {
+        onDispose { activeSession.updateEdits(currentEdits()) }
     }
 
     val activeOutgoingSignatureHtml: String? = when {
