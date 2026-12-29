@@ -464,6 +464,8 @@ class GridlinkChromeConfig(
      * re-subscribe; nothing here waits for the disk.
      */
     val onSelectUnified: (Boolean) -> Unit = {},
+    /** Turns the "Show All inboxes in the menu" setting off, from the row's long-press menu. */
+    val onHideUnified: () -> Unit = {},
     /** The signed-in accounts the drawer can switch to, never the current one. */
     val otherAccounts: List<GridlinkMenuAccount> = emptyList(),
     /** Makes that account the current one. Called on the main thread from a tap. */

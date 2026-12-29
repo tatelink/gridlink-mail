@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import app.gridlink.R
+import app.gridlink.ui.components.onSecondaryClick
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkRadii
 import app.gridlink.ui.theme.GridlinkSpacing
@@ -783,6 +785,8 @@ fun GridlinkSheetAction(
      * stay on exactly the same line as every other row's.
      */
     highlighted: Boolean = false,
+    /** A long-press (or right-click) on an enabled row, for a row that has a menu of its own. */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = GridlinkTheme.colors
     val enabled = onClick != null
@@ -810,7 +814,16 @@ fun GridlinkSheetAction(
                     Modifier
                 },
             )
-            .then(if (enabled) Modifier.clickable(onClick = onClick!!) else Modifier)
+            .then(
+                when {
+                    onClick == null -> Modifier
+                    onLongClick != null ->
+                        Modifier
+                            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                            .onSecondaryClick(onLongClick)
+                    else -> Modifier.clickable(onClick = onClick)
+                },
+            )
             .padding(horizontal = GridlinkSpacing.chrome, vertical = GridlinkSpacing.s12)
             .padding(start = indent),
         verticalAlignment = Alignment.CenterVertically,

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -101,6 +102,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +116,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -1922,6 +1925,27 @@ private fun AccountsScreen(
     // is the bar the user will see beside its mail. Resolved over the WHOLE stored list, unfiltered,
     // for the reason in [resolveAccountColors]: a different input set is a different answer.
     val resolvedColors = remember(accounts) { resolveAccountColors(accounts.map { it.id to it.color }) }
+    val showAllInboxes by viewModel.showAllInboxes.collectAsStateWithLifecycle()
+    // The rows this screen manages (see the comment on the list below), in the stored order.
+    val shown = remember(accounts) { accounts.filter { !it.importPending && !it.isShared } }
+    val shownIds = remember(shown) { shown.map { it.id } }
+    val listState = rememberLazyListState()
+    val motion = rememberMotionEnabled()
+    val drag = remember(listState) {
+        AccountDragState(listState, firstIndex = { if (pending.isNotEmpty()) 1 else 0 }, onDrop = viewModel::reorder)
+    }
+    LaunchedEffect(shownIds) { drag.shownChanged() }
+    val density = LocalDensity.current
+    LaunchedEffect(drag.draggingId) {
+        if (drag.draggingId != null) {
+            drag.autoScroll(with(density) { AUTO_SCROLL_EDGE.toPx() }, with(density) { AUTO_SCROLL_STEP.toPx() })
+        }
+    }
+    val rows = remember(shown, drag.working) {
+        val byId = shown.associateBy { it.id }
+        drag.order(shownIds).mapNotNull { byId[it] }
+    }
+    var actionsFor by rememberSaveable { mutableStateOf<String?>(null) }
     fun dismissWithUndo(account: StoredAccount) {
         viewModel.dismissImport(account.id)
         scope.launch {
@@ -1935,7 +1959,7 @@ private fun AccountsScreen(
     }
     DetailScaffold(title = stringResource(R.string.settings_accounts_screen_title), onBack = onBack) { padding ->
       Box(Modifier.fillMaxSize().padding(padding)) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             if (pending.isNotEmpty()) {
                 item(key = "pending-import") {
                     PendingImportAccountsSection(
@@ -1953,28 +1977,54 @@ private fun AccountsScreen(
             // so no command here promises what it cannot do: signing out of a shared account is
             // meaningless (discovery would restore it on the next connect); leaving the login is the
             // only way to make it go.
-            items(accounts.filter { !it.importPending && !it.isShared }, key = { it.id }) { account ->
+            items(rows, key = { it.id }) { account ->
                 val sharedLabels = StoredAccount.sharedLabelsUnder(account, accounts)
-                AccountRow(
-                    seed = account.username,
-                    label = account.label(),
-                    email = account.username,
-                    isCurrent = account.id == currentId,
-                    color = accountColorOf(resolvedColors[account.id] ?: account.color),
-                    subtitle = sharedLabels.takeIf { it.isNotEmpty() }?.let {
-                        stringResource(R.string.settings_shared_accounts_under, it.joinToString(", "))
-                    },
-                    onClick = {
-                        // Never switch to an INERT (imported, not-yet-signed-in) account: it has no
-                        // credentials and would break the current-account inbox. Still open it so the
-                        // user can sign it in from its detail screen.
-                        if (account.id != currentId && viewModel.isSignedIn(account.id)) {
-                            viewModel.switchTo(account.id)
-                            onAccountsChanged()
-                        }
-                        onOpenAccount(account.id)
-                    },
-                )
+                val lifted = drag.draggingId == account.id
+                // A Column so the row and its hairline lift and slide as one item.
+                Column(
+                    Modifier
+                        .animateItem(
+                            fadeInSpec = null,
+                            fadeOutSpec = null,
+                            placementSpec = if (motion && !lifted) tween(ACCOUNT_SLIDE_MS) else null,
+                        )
+                        .accountLift(lifted, motion) { drag.translationOf(account.id) },
+                ) {
+                    AccountRow(
+                        seed = account.username,
+                        label = account.label(),
+                        email = account.username,
+                        isCurrent = account.id == currentId,
+                        color = accountColorOf(resolvedColors[account.id] ?: account.color),
+                        subtitle = sharedLabels.takeIf { it.isNotEmpty() }?.let {
+                            stringResource(R.string.settings_shared_accounts_under, it.joinToString(", "))
+                        },
+                        onClick = {
+                            // Never switch to an INERT (imported, not-yet-signed-in) account: it has no
+                            // credentials and would break the current-account inbox. Still open it so the
+                            // user can sign it in from its detail screen.
+                            if (account.id != currentId && viewModel.isSignedIn(account.id)) {
+                                viewModel.switchTo(account.id)
+                                onAccountsChanged()
+                            }
+                            onOpenAccount(account.id)
+                        },
+                        onLongClick = { actionsFor = account.id },
+                        onLongClickLabel = stringResource(R.string.settings_account_actions),
+                        // Order only means something with two or more rows to put in it.
+                        trailing = if (shown.size > 1) {
+                            {
+                                AccountGrip(
+                                    onStart = { drag.start(account.id, shownIds) },
+                                    onDrag = drag::dragBy,
+                                    onEnd = drag::end,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
             item {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -1985,6 +2035,37 @@ private fun AccountsScreen(
                     }
                 }
             }
+            // 2.1.15: the drawer's "All inboxes" row can be hidden. Only offered where that row
+            // can exist at all, with two or more accounts.
+            if (accounts.count { !it.importPending } > 1) {
+                item(key = "all-inboxes") {
+                    SettingsSection(title = stringResource(R.string.inbox_all_inboxes)) {
+                        SettingSwitch(
+                            title = stringResource(R.string.settings_show_all_inboxes),
+                            subtitle = stringResource(R.string.settings_show_all_inboxes_summary),
+                            checked = showAllInboxes,
+                            onCheckedChange = viewModel::setShowAllInboxes,
+                        )
+                    }
+                }
+            }
+        }
+        // Gone from the list (removed elsewhere while the menu was up) simply draws no menu.
+        shown.firstOrNull { it.id == actionsFor }?.let { account ->
+            AccountActionsSheet(
+                label = account.label(),
+                id = account.id,
+                shownIds = shownIds,
+                onMove = { move ->
+                    actionsFor = null
+                    viewModel.move(shownIds, account.id, move)
+                },
+                onOpenSettings = {
+                    actionsFor = null
+                    onOpenAccount(account.id)
+                },
+                onDismiss = { actionsFor = null },
+            )
         }
         SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
       }

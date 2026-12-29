@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -382,16 +383,32 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * reload.
      */
     fun setUnified(merged: Boolean) {
+        dropRowKeyState()
+        // On [viewModelScope] rather than the app scope: the drawer closes on the same tap but this
+        // view model outlives it, and the list cannot re-subscribe against a preference that was
+        // never written anyway. DataStore serialises its own writes, so a burst of taps is safe.
+        viewModelScope.launch { settings.setUnifiedInbox(merged) }
+    }
+
+    /** The reader and the expanded threads, whose keys change shape with the merge. See [setUnified]. */
+    private fun dropRowKeyState() {
         openJob?.cancel()
         opened.value = null
         openedParts = emptyList()
         openInvite = null
         openReceipt = null
         expandedThreads.value = emptySet()
-        // On [viewModelScope] rather than the app scope: the drawer closes on the same tap but this
-        // view model outlives it, and the list cannot re-subscribe against a preference that was
-        // never written anyway. DataStore serialises its own writes, so a burst of taps is safe.
-        viewModelScope.launch { settings.setUnifiedInbox(merged) }
+    }
+
+    // "Show All inboxes in the menu" turned off (Settings > Accounts, or the drawer row's menu) also
+    // ends the merge without passing through [setUnified], so the same keys are dropped here. The
+    // first value is the stored one at startup, not a change.
+    init {
+        viewModelScope.launch {
+            settings.showAllInboxes.distinctUntilChanged().drop(1).collect { shown ->
+                if (!shown) dropRowKeyState()
+            }
+        }
     }
 
     /**

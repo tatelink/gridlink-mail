@@ -358,10 +358,32 @@ class SettingsRepository(
      * restoring it onto a fresh single-account install would arm a mode with nothing to merge. The
      * drawer row that sets it is hidden there for the same reason, and the two must not disagree.
      */
-    val unifiedInbox: Flow<Boolean> = dataStore.data.map { it[KEY_UNIFIED_INBOX] ?: false }
+    // ANDed with [showAllInboxes]: with the row hidden there is no way back out of a merged list, so
+    // every reader (the list, search, sync, the drawer) sees the merge as off.
+    val unifiedInbox: Flow<Boolean> = dataStore.data.map {
+        (it[KEY_UNIFIED_INBOX] ?: false) && (it[KEY_SHOW_ALL_INBOXES] ?: true)
+    }
 
     suspend fun setUnifiedInbox(enabled: Boolean) {
         dataStore.edit { it[KEY_UNIFIED_INBOX] = enabled }
+    }
+
+    /**
+     * Whether the drawer offers the "All inboxes" row at all (Settings > Accounts, 2.1.15). On by
+     * default, so nobody's drawer changes unless they turn it off.
+     *
+     * Turning it off also switches the merge off in the same write, so the list falls back to the
+     * bound account's inbox, and turning it back on only shows the row again rather than dropping
+     * the reader into a merged list they had left. Kept out of the settings backup for
+     * [unifiedInbox]'s reason: it only means something with more than one account.
+     */
+    val showAllInboxes: Flow<Boolean> = dataStore.data.map { it[KEY_SHOW_ALL_INBOXES] ?: true }
+
+    suspend fun setShowAllInboxes(show: Boolean) {
+        dataStore.edit {
+            it[KEY_SHOW_ALL_INBOXES] = show
+            if (!show) it[KEY_UNIFIED_INBOX] = false
+        }
     }
 
     /**
@@ -886,6 +908,7 @@ class SettingsRepository(
         private val KEY_SORT_ORDER = stringPreferencesKey("sort_order")
         private val KEY_CONVERSATION_VIEW = booleanPreferencesKey("conversation_view")
         private val KEY_UNIFIED_INBOX = booleanPreferencesKey("unified_inbox")
+        private val KEY_SHOW_ALL_INBOXES = booleanPreferencesKey("show_all_inboxes")
         private val KEY_THREAD_TOOLBAR = stringSetPreferencesKey("thread_toolbar_actions")
         private val KEY_BUNDLE_AUTOMATED = booleanPreferencesKey("bundle_automated")
         private val KEY_MARK_READ_ON_OPEN = booleanPreferencesKey("mark_read_on_open")
