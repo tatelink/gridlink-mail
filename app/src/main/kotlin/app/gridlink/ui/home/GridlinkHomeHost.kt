@@ -177,9 +177,12 @@ fun GridlinkHomeHost(
     // answer before any account has an inbox id: a merged list over accounts the app cannot query
     // yet would advertise a combined count it has no way to reach. Same "answerable account" test
     // [GridlinkMailViewModel.inboxWindow] uses.
-    val unified = remember(accounts, unifiedActive, accountDisplay) {
+    // Also null when the reader turned "Show All inboxes in the menu" off (Settings > Accounts):
+    // the drawer then lists the account's own Inbox, exactly as it does with one account.
+    val showAllInboxes by settings.showAllInboxes.collectAsStateWithLifecycle(initialValue = true)
+    val unified = remember(accounts, unifiedActive, accountDisplay, showAllInboxes) {
         val usable = accounts.filter { it.inboxId != null }
-        if (usable.size < 2) {
+        if (usable.size < 2 || !showAllInboxes) {
             null
         } else {
             GridlinkUnifiedInbox(
@@ -393,6 +396,11 @@ fun GridlinkHomeHost(
             // same breath, because the row keys the list hands out change shape across the switch.
             // See [GridlinkMailViewModel.setUnified].
             onSelectUnified = viewModel::setUnified,
+            // On [appScope] for onSelectMode's reason. The list drops its merged state itself when
+            // the setting goes off; see [GridlinkMailViewModel]'s init.
+            onHideUnified = {
+                application.container.appScope.launch { settings.setShowAllInboxes(false) }
+            },
             otherAccounts = otherAccounts,
             onSwitchAccount = { switchAccount(it) },
         )

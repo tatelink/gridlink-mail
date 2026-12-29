@@ -1,6 +1,7 @@
 package app.gridlink.ui.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.ui.components.Monogram
+import app.gridlink.ui.components.onSecondaryClick
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkSpacing
 import app.gridlink.ui.theme.gridlinkSwitchColors
@@ -459,11 +461,28 @@ fun AccountRow(
     onClick: () -> Unit,
     color: Color? = null,
     subtitle: String? = null,
+    /** The row's menu (long-press, or right-click with a mouse). Null keeps a plain tap row. */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+    /** Drawn after the current-account check, hard against the end (the reorder grip). */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier
+                        .combinedClickable(
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                            onLongClickLabel = onLongClickLabel,
+                        )
+                        .onSecondaryClick(onLongClick)
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                },
+            )
             .padding(
                 horizontal = GridlinkSpacing.rowHorizontal,
                 vertical = GridlinkSpacing.rowVertical,
@@ -494,6 +513,10 @@ fun AccountRow(
                 contentDescription = stringResource(R.string.settings_current_account),
                 tint = MaterialTheme.colorScheme.primary,
             )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(GridlinkSpacing.s4))
+            trailing()
         }
     }
     // A list of accounts is a list, so it takes the same hairline the hub's rows take.

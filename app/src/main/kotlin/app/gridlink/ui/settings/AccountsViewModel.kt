@@ -9,6 +9,7 @@ import app.gridlink.R
 import app.gridlink.container
 import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.AccountDelivery
+import app.gridlink.core.data.account.AccountMove
 import app.gridlink.core.data.account.AuthType
 import app.gridlink.core.data.account.ConnectionSecurity
 import app.gridlink.core.data.account.MailEndpoint
@@ -16,6 +17,7 @@ import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.account.StoredAccount
 import app.gridlink.core.data.account.StoredIdentity
 import app.gridlink.core.data.account.SyncWindow
+import app.gridlink.core.data.account.moved
 import app.gridlink.core.data.mail.OAuthDeniedException
 import app.gridlink.core.data.mail.OAuthProvider
 import app.gridlink.core.data.pgp.PgpResult
@@ -206,6 +208,22 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
     fun switchTo(id: String) {
         store.setCurrent(id)
         refresh()
+    }
+
+    /** Save the order the Accounts list now shows (a drag released). See [AccountStore.reorder]. */
+    fun reorder(orderedIds: List<String>) = store.reorder(orderedIds)
+
+    /** One step from the row's long-press menu, over the ids the Accounts list shows. */
+    fun move(shownIds: List<String>, id: String, move: AccountMove) = store.reorder(shownIds.moved(id, move))
+
+    /** The "Show All inboxes in the menu" switch. See [SettingsRepository.showAllInboxes]. */
+    val showAllInboxes: StateFlow<Boolean> = settings.showAllInboxes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    // On the app scope: the screen can be left on the same tap, and a cancelled write would leave
+    // the switch drawn off over a drawer that still shows the row.
+    fun setShowAllInboxes(show: Boolean) {
+        getApplication<Application>().container.appScope.launch { settings.setShowAllInboxes(show) }
     }
 
     /** Persist edits. A blank [password] keeps the existing one. */
