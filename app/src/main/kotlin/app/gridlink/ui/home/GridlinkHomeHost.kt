@@ -78,13 +78,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * turns them into a [GridlinkOpenRequest], which is the one live channel [GridlinkRoot] takes for
  * "something outside asked for a screen". Two translations happen here and nowhere else:
  *
- * - **A `mailto:` becomes a draft.** `to` and `cc` both land in the single recipient list, because
- *   that is all the composer and the send path have: [GridlinkComposeDraft] carries one list and
- *   `enqueueSend` takes one list of addresses. A Cc arriving as a To is a loss of nuance the user
- *   can see and fix. 🔴 `bcc` is DROPPED, never folded in, and that asymmetry is the point: folding
- *   it would put an address the link explicitly asked to hide in front of every other recipient,
- *   which is a disclosure this app would be causing rather than a feature it is missing. The drop
- *   is logged, and a missing recipient is visible in the composer before anything is sent.
+ * - **A `mailto:` becomes a draft.** `to`, `cc` and `bcc` each land on their own composer line
+ *   (since 2.1.15; before that CC merged into TO and BCC was dropped because there was no blind
+ *   line to put it on).
  * - **A notification names its mailbox**, and a message from a watched folder that is not the inbox
  *   needs that folder opened before it can be shown at all. See [GridlinkOpenRequest.Message].
  *
@@ -181,9 +177,12 @@ fun GridlinkHomeHost(
     // answer before any account has an inbox id: a merged list over accounts the app cannot query
     // yet would advertise a combined count it has no way to reach. Same "answerable account" test
     // [GridlinkMailViewModel.inboxWindow] uses.
-    val unified = remember(accounts, unifiedActive, accountDisplay) {
+    // Also null when the reader turned "Show All inboxes in the menu" off (Settings > Accounts):
+    // the drawer then lists the account's own Inbox, exactly as it does with one account.
+    val showAllInboxes by settings.showAllInboxes.collectAsStateWithLifecycle(initialValue = true)
+    val unified = remember(accounts, unifiedActive, accountDisplay, showAllInboxes) {
         val usable = accounts.filter { it.inboxId != null }
-        if (usable.size < 2) {
+        if (usable.size < 2 || !showAllInboxes) {
             null
         } else {
             GridlinkUnifiedInbox(
@@ -293,9 +292,6 @@ fun GridlinkHomeHost(
                 // to/cc/bcc rule can be tested without a framework. Not the addresses themselves,
                 // only that there were some: a log line is no place for a correspondent, and the
                 // user is about to see the draft that is missing them.
-                if (pendingMailto.bcc.isNotBlank()) {
-                    Log.i(TAG, "mailto: carried bcc; dropped, the composer has no blind row")
-                }
                 // Held back one recomposition while a share's files stage. See [sharedFiles].
                 sharedFiles?.let {
                     GridlinkOpenRequest.Compose(
@@ -400,6 +396,11 @@ fun GridlinkHomeHost(
             // same breath, because the row keys the list hands out change shape across the switch.
             // See [GridlinkMailViewModel.setUnified].
             onSelectUnified = viewModel::setUnified,
+            // On [appScope] for onSelectMode's reason. The list drops its merged state itself when
+            // the setting goes off; see [GridlinkMailViewModel]'s init.
+            onHideUnified = {
+                application.container.appScope.launch { settings.setShowAllInboxes(false) }
+            },
             otherAccounts = otherAccounts,
             onSwitchAccount = { switchAccount(it) },
         )
@@ -588,8 +589,7 @@ fun GridlinkHomeHost(
 
 /**
  * A parsed `mailto:` (or a share, which the activity parses into the same shape) as a draft the
- * composer can open. See this file's KDoc for why `cc` merges into the single recipient list and
- * why `bcc` does not.
+ * composer can open, each address on the line the link named.
  */
 internal fun MailtoDraft.toGridlinkDraft(
     /** The composer's heading, from resources (`R.string.inbox_compose`). */
@@ -597,7 +597,34 @@ internal fun MailtoDraft.toGridlinkDraft(
     /** A share's files, already staged by [GridlinkFileAttacher]. Empty for a plain `mailto:`. */
     attachments: List<GridlinkAttachment> = emptyList(),
 ): GridlinkComposeDraft {
-    val recipients = (to.split(',') + cc.split(','))
+    val recipients = mailtoContacts(to)
+    // Since 2.1.15 the composer has CC and BCC lines (support 12-28-2026), so each address lands on
+    // the line the link named instead of CC merging into TO and BCC being dropped.
+    val copied = mailtoContacts(cc).filterNot { c -> recipients.any { it.email.equals(c.email, true) } }
+    val blind = mailtoContacts(bcc).filterNot { c ->
+        (recipients + copied).any { it.email.equals(c.email, true) }
+    }
+    return GridlinkComposeDraft(
+        title = title,
+        recipients = recipients,
+        cc = copied,
+        bcc = blind,
+        // Empty: a link-driven draft must not open with a half-typed search sitting under chips the
+        // user did not type. Guarded by a test, because this was inherited from a seeded default
+        // once and nothing failed.
+        recipientQuery = "",
+        subject = subject,
+        body = body,
+        quoted = null,
+        // A share's files, staged before this draft was built. Empty for a `mailto:`, which
+        // carries text and nothing else.
+        attachments = attachments,
+    )
+}
+
+/** One comma-separated mailto field as composer contacts, de-duplicated. */
+private fun mailtoContacts(field: String): List<GridlinkContact> =
+    field.split(',')
         .map { it.trim() }
         .filter { it.isNotBlank() }
         .distinctBy { it.lowercase() }
@@ -614,20 +641,5 @@ internal fun MailtoDraft.toGridlinkDraft(
                 email = candidate,
             )
         }
-    return GridlinkComposeDraft(
-        title = title,
-        recipients = recipients,
-        // Empty: a link-driven draft must not open with a half-typed search sitting under chips the
-        // user did not type. Guarded by a test, because this was inherited from a seeded default
-        // once and nothing failed.
-        recipientQuery = "",
-        subject = subject,
-        body = body,
-        quoted = null,
-        // A share's files, staged before this draft was built. Empty for a `mailto:`, which
-        // carries text and nothing else.
-        attachments = attachments,
-    )
-}
 
 private const val TAG = "GridlinkHomeHost"

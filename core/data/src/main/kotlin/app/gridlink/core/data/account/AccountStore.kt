@@ -913,6 +913,18 @@ class AccountStore(context: Context) {
         return ids
     }
 
+    /**
+     * Put the accounts in the user's order (Settings > Accounts, drag or the row's menu). [orderedIds]
+     * may name only the accounts that screen shows; see [applyAccountOrder] for the rest. The order
+     * IS the stored list, so every reader of [accounts] and [accountsFlow] follows it at once.
+     */
+    @Synchronized
+    fun reorder(orderedIds: List<String>) {
+        val list = accounts()
+        val next = applyAccountOrder(list, orderedIds)
+        if (next != list) saveAccounts(next)
+    }
+
     // ---- backup export / import (configuration only, never secrets) ----
 
     /**

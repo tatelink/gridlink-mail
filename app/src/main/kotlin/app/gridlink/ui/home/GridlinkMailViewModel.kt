@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -382,16 +383,32 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * reload.
      */
     fun setUnified(merged: Boolean) {
+        dropRowKeyState()
+        // On [viewModelScope] rather than the app scope: the drawer closes on the same tap but this
+        // view model outlives it, and the list cannot re-subscribe against a preference that was
+        // never written anyway. DataStore serialises its own writes, so a burst of taps is safe.
+        viewModelScope.launch { settings.setUnifiedInbox(merged) }
+    }
+
+    /** The reader and the expanded threads, whose keys change shape with the merge. See [setUnified]. */
+    private fun dropRowKeyState() {
         openJob?.cancel()
         opened.value = null
         openedParts = emptyList()
         openInvite = null
         openReceipt = null
         expandedThreads.value = emptySet()
-        // On [viewModelScope] rather than the app scope: the drawer closes on the same tap but this
-        // view model outlives it, and the list cannot re-subscribe against a preference that was
-        // never written anyway. DataStore serialises its own writes, so a burst of taps is safe.
-        viewModelScope.launch { settings.setUnifiedInbox(merged) }
+    }
+
+    // "Show All inboxes in the menu" turned off (Settings > Accounts, or the drawer row's menu) also
+    // ends the merge without passing through [setUnified], so the same keys are dropped here. The
+    // first value is the stored one at startup, not a change.
+    init {
+        viewModelScope.launch {
+            settings.showAllInboxes.distinctUntilChanged().drop(1).collect { shown ->
+                if (!shown) dropRowKeyState()
+            }
+        }
     }
 
     /**
@@ -674,6 +691,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             }
 
     /**
+     * The accounts an all-mail search covers: every account with an inbox while the unified inbox
+     * is on (the preference and the store, the same rule [sync] reads), else the bound one alone.
+     */
+    private suspend fun searchAccountIds(bound: String): Set<String> {
+        if (!settings.unifiedInbox.first()) return setOf(bound)
+        val ids = store.accounts().filter { it.inboxId != null }.map { it.id }
+        return if (ids.size < 2) setOf(bound) else ids.toSet()
+    }
+
+    /**
      * The local leg: the prefix-matched offline index (or cached rows when [q.text] is blank),
      * narrowed to the account on screen and the active [MailFilter].
      */
@@ -682,9 +709,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         return try {
             val hits = when {
                 q.text.isEmpty() -> repo.searchCachedByFilter(id, q.folderId, f, SEARCH_LIMIT)
-                q.folderId == null ->
+                q.folderId == null -> {
+                    val scope = searchAccountIds(id)
                     repo.searchIndex(q.text, SEARCH_LIMIT)
-                        .filter { it.accountId == id && it.matchesFilter(f) }
+                        .filter { it.accountId in scope && it.matchesFilter(f) }
+                }
                 else ->
                     repo.searchFolderIndex(q.text, id, q.folderId, SEARCH_LIMIT)
                         .filter { it.matchesFilter(f) }
@@ -728,7 +757,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                     )
                 }
             }
-            val raw = if (q.folderId == null) {
+            val everyAccount = if (q.folderId == null) {
+                searchAccountIds(credentials.id).mapNotNull { store.credentials(it) }
+            } else {
+                emptyList()
+            }
+            val raw = if (everyAccount.size > 1) {
+                // 🔴 Support 12-28-2026 (Jimmy, 2.1.14): with All inboxes on, "All mail" searched
+                // only the bound account, so a second account's folders never answered.
+                repo.search(everyAccount, query, SEARCH_LIMIT)
+            } else if (q.folderId == null) {
                 repo.searchProgressive(credentials, query, SEARCH_LIMIT) { partial ->
                     onProgress(narrow(partial))
                 }
@@ -804,6 +842,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     ): GridlinkSearchContent {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
+        val bound = accountId.value
         return GridlinkSearchContent(
             query = q.text,
             folderId = q.folderId,
@@ -811,8 +850,14 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             // senders AUTOMATED for the inbox bundle, and a results list has no bundle row to
             // put them in. Every hit gets the day heading its date earns.
             results = emails.map { email ->
-                GridlinkMailMapping.message(email, labels(), zone, today, viewer = viewer())
-                    .copy(section = GridlinkMailMapping.section(email, zone, today))
+                val row = GridlinkMailMapping.message(email, labels(), zone, today, viewer = viewer())
+                // A hit from another account (an All inboxes search) carries its account in the
+                // row key, as the unified list's rows do, so opening it talks to the right server.
+                val foreign = email.accountId?.takeIf { it.isNotEmpty() && it != bound }
+                row.copy(
+                    id = if (foreign != null) GridlinkRowKey.encode(foreign, row.id) else row.id,
+                    section = GridlinkMailMapping.section(email, zone, today),
+                )
             },
             searching = searching,
             complete = complete,
@@ -2454,6 +2499,16 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 body = formatted?.text ?: draftText(email),
                 // A resumed reply keeps its CC line and its place in the conversation.
                 cc = email.cc.filter { it.email.isNotBlank() }.map { address ->
+                    gridlinkTypedRecipient(address.email) ?: GridlinkContact(
+                        id = "typed:${address.email.lowercase()}",
+                        given = "",
+                        family = address.email,
+                        role = "",
+                        email = address.email,
+                    )
+                },
+                // And its blind copies: a draft is the sender's own copy, so BCC is stored on it.
+                bcc = email.bcc.filter { it.email.isNotBlank() }.map { address ->
                     gridlinkTypedRecipient(address.email) ?: GridlinkContact(
                         id = "typed:${address.email.lowercase()}",
                         given = "",

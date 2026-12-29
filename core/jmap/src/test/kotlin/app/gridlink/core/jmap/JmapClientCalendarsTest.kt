@@ -349,6 +349,41 @@ class JmapClientCalendarsTest {
         assertTrue(body.contains("\"title\":\"Dentist\""))
     }
 
+    // GitHub #53: Stalwart sends invitations for a JMAP write only when asked, and asking must stay
+    // opt-in so an event with no guests (and a plain edit) never mails anyone.
+    @Test fun createCalendarEvent_asksTheServerToSendInvitationsOnlyWhenTold() = runBlocking {
+        val created = """{"methodResponses":[["CalendarEvent/set",{"created":{"new":{"id":"e42"}}},"cx0"]]}"""
+        server.enqueue(MockResponse().setBody(created))
+        server.enqueue(MockResponse().setBody(created))
+
+        client.createCalendarEvent(calendarSession(), "d", buildJsonObject {}, BasicAuth("u", "p"))
+        client.createCalendarEvent(
+            calendarSession(), "d", buildJsonObject {}, BasicAuth("u", "p"),
+            sendSchedulingMessages = true,
+        )
+
+        assertTrue(!server.takeRequest().body.readUtf8().contains("sendSchedulingMessages"))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"sendSchedulingMessages\":true"))
+    }
+
+    @Test fun updateAndDestroy_carryTheSchedulingFlagWhenTold() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody("""{"methodResponses":[["CalendarEvent/set",{"updated":{"e42":null}},"cx1"]]}"""),
+        )
+        server.enqueue(
+            MockResponse().setBody("""{"methodResponses":[["CalendarEvent/set",{"destroyed":["e42"]},"cx2"]]}"""),
+        )
+
+        client.updateCalendarEvent(
+            calendarSession(), "d", "e42", mapOf("title" to JsonPrimitive("Moved")), BasicAuth("u", "p"),
+            sendSchedulingMessages = true,
+        )
+        client.destroyCalendarEvent(calendarSession(), "d", "e42", BasicAuth("u", "p"), sendSchedulingMessages = true)
+
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"sendSchedulingMessages\":true"))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"sendSchedulingMessages\":true"))
+    }
+
     @Test fun createCalendarEvent_refusalIsAnErrorCarryingTheServersReason() = runBlocking {
         server.enqueue(
             MockResponse().setBody(

@@ -267,6 +267,9 @@ private fun assembleBody(
     }
     // 🔴 After the cid inlining, so an inlined data: URI is never a candidate. See the function.
     inner = upgradeResourceUrls(inner)
+    // Bare addresses in the text become links (support 12-24-2026). Text only, never a tag or an
+    // existing <a>; see the function.
+    inner = linkifyHtml(inner)
     // Neutralise the email's own dark-mode styles. On a dark-mode device the WebView matches
     // `prefers-color-scheme: dark`, so a marketing email renders its dark variant — which our
     // invert then turns light (the "white band in dark theme" bug); declaring color-scheme is

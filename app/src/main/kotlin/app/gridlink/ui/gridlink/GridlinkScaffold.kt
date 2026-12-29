@@ -555,6 +555,8 @@ fun GridlinkScaffold(
                         chrome.config.onSelectUnified(it)
                         chrome.routeInbox()
                     },
+                    // Leaves the drawer open: the pair leaving it is the answer to the tap.
+                    onHideUnified = chrome.config.onHideUnified,
                     // Closes FIRST, then acts. A row that navigates out from under an open drawer
                     // leaves the drawer up over the thing it just opened; and a row wired to
                     // nothing (which most of them still are) then simply dismisses, which is the

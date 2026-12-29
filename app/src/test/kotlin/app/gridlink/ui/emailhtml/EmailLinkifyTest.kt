@@ -1,0 +1,85 @@
+package app.gridlink.ui.emailhtml
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * What [linkifyHtml] turns into links, and (the important half) what it must leave alone: this
+ * runs over a stranger's markup on every message.
+ */
+class EmailLinkifyTest {
+
+    @Test fun bareUrlInPlainTextBecomesALink() {
+        val url = "https://github.com/tatelink/gridlink-mail/releases/tag/v2.1.14"
+        assertEquals(
+            """<pre class="plain">See <a href="$url">$url</a> now</pre>""",
+            linkifyHtml("""<pre class="plain">See $url now</pre>"""),
+        )
+    }
+
+    @Test fun sentencePunctuationStaysOutside() {
+        val a = "https://example.com/a"
+        val b = "https://example.com/b"
+        assertEquals(
+            """Go to <a href="$a">$a</a>. Then (<a href="$b">$b</a>), done""",
+            linkifyHtml("""Go to $a. Then ($b), done"""),
+        )
+    }
+
+    @Test fun balancedParenthesisInsideTheUrlIsKept() {
+        val url = "https://en.wikipedia.org/wiki/Mail_(protocol)"
+        assertEquals("""<a href="$url">$url</a>""", linkifyHtml(url))
+    }
+
+    @Test fun escapedAmpersandIsPartOfTheUrl() {
+        assertEquals(
+            """<a href="https://x.example/?a=1&amp;b=2">https://x.example/?a=1&amp;b=2</a>""",
+            linkifyHtml("""https://x.example/?a=1&amp;b=2"""),
+        )
+    }
+
+    @Test fun wwwGetsHttps() {
+        assertEquals(
+            """visit <a href="https://www.gridlink.me">www.gridlink.me</a>""",
+            linkifyHtml("""visit www.gridlink.me"""),
+        )
+    }
+
+    @Test fun emailAddressBecomesMailto() {
+        assertEquals(
+            """write <a href="mailto:support@gridlink.me">support@gridlink.me</a>.""",
+            linkifyHtml("""write support@gridlink.me."""),
+        )
+    }
+
+    @Test fun existingLinksAreNotWrappedAgain() {
+        val html = """<a href="https://a.example">https://a.example</a> and <a href="x">mail me@b.example</a>"""
+        assertEquals(html, linkifyHtml(html))
+    }
+
+    @Test fun attributesAreNeverTouched() {
+        val html = """<img src="https://cdn.example/p.png" alt="www.example.com"><div title="me@x.example">hi</div>"""
+        assertEquals(html, linkifyHtml(html))
+    }
+
+    @Test fun styleAndScriptAreNeverTouched() {
+        val html = """<style>@import url(https://f.example/a.css);</style><p>x</p>"""
+        assertEquals(html, linkifyHtml(html))
+    }
+
+    @Test fun textAfterAnAnchorClosesIsLinkified() {
+        assertEquals(
+            """<a href="x">x</a> then <a href="https://y.example">https://y.example</a>""",
+            linkifyHtml("""<a href="x">x</a> then https://y.example"""),
+        )
+    }
+
+    @Test fun midWordSchemeIsNotALink() {
+        assertEquals("foohttp://x.example", linkifyHtml("foohttp://x.example"))
+    }
+
+    @Test fun textWithNothingToLinkIsReturnedAsIs() {
+        val html = "<p>Nothing here to link, just words.</p>"
+        assertEquals(html, linkifyHtml(html))
+    }
+}

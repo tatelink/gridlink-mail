@@ -8,12 +8,9 @@ import org.junit.Test
 /**
  * What a `mailto:` link is allowed to put in front of the user, and what it is not.
  *
- * The composer and the send path both carry ONE recipient list, so the conversion has to decide
- * where a link's `cc` and `bcc` go. `cc` merges in, which the user can see and undo. 🔴 `bcc` is
- * dropped, and this is the test that says so: folding a blind recipient into the visible list would
- * disclose an address the link deliberately hid, and it would be this app doing the disclosing. A
- * dropped recipient is a gap the user meets in the composer before anything is sent; a leaked one
- * is only discovered by the person who was supposed to be hidden.
+ * Since 2.1.15 the composer has CC and BCC lines, so each address lands on the line the link named.
+ * 🔴 A blind address must still never reach TO or CC: that would disclose an address the link
+ * deliberately hid, and it would be this app doing the disclosing.
  */
 class MailtoDraftConversionTest {
 
@@ -26,12 +23,14 @@ class MailtoDraftConversionTest {
     ) = MailtoDraft(to = to, cc = cc, bcc = bcc, subject = subject, body = body).toGridlinkDraft(title = "Compose")
 
     @Test
-    fun `a bcc address never reaches the recipient list`() {
+    fun `a bcc address lands on the blind line and nowhere visible`() {
         val draft = mailto(to = "ada@gridlink.me", bcc = "hidden@example.com")
         assertEquals(listOf("ada@gridlink.me"), draft.recipients.map { it.email })
+        assertEquals(listOf("hidden@example.com"), draft.bcc.map { it.email })
         assertTrue(
-            "a blind recipient must not appear anywhere in the draft",
+            "a blind recipient must not appear anywhere visible in the draft",
             "hidden@example.com" !in draft.recipients.joinToString { it.email + it.family } &&
+                draft.cc.isEmpty() &&
                 "hidden@example.com" !in draft.body &&
                 "hidden@example.com" !in draft.subject &&
                 "hidden@example.com" !in draft.recipientQuery,
@@ -41,24 +40,24 @@ class MailtoDraftConversionTest {
     @Test
     fun `a bcc-only link produces a draft with no recipients at all`() {
         val draft = mailto(bcc = "hidden@example.com", subject = "Notes")
-        assertTrue("nothing to send to is correct here", draft.recipients.isEmpty())
+        assertTrue("nothing on TO is correct here", draft.recipients.isEmpty())
+        assertEquals(listOf("hidden@example.com"), draft.bcc.map { it.email })
         assertEquals("Notes", draft.subject)
     }
 
     @Test
-    fun `to and cc both become recipients, in that order`() {
+    fun `to and cc each land on their own line, in order`() {
         val draft = mailto(to = "ada@gridlink.me,  grace@gridlink.me", cc = "kay@example.com")
-        assertEquals(
-            listOf("ada@gridlink.me", "grace@gridlink.me", "kay@example.com"),
-            draft.recipients.map { it.email },
-        )
+        assertEquals(listOf("ada@gridlink.me", "grace@gridlink.me"), draft.recipients.map { it.email })
+        assertEquals(listOf("kay@example.com"), draft.cc.map { it.email })
     }
 
     /** An address listed twice (a `cc` repeating a `to`) must not become two chips. */
     @Test
     fun `a repeated address collapses, case-insensitively`() {
-        val draft = mailto(to = "ada@gridlink.me", cc = "ADA@gridlink.me")
+        val draft = mailto(to = "ada@gridlink.me", cc = "ADA@gridlink.me", bcc = "Ada@Gridlink.me")
         assertEquals(listOf("ada@gridlink.me"), draft.recipients.map { it.email })
+        assertTrue(draft.cc.isEmpty() && draft.bcc.isEmpty())
     }
 
     /**
@@ -76,6 +75,7 @@ class MailtoDraftConversionTest {
     fun `blank and whitespace-only entries are dropped rather than becoming empty chips`() {
         val draft = mailto(to = "ada@gridlink.me, ,  ", cc = "  ")
         assertEquals(listOf("ada@gridlink.me"), draft.recipients.map { it.email })
+        assertTrue(draft.cc.isEmpty())
     }
 
     @Test

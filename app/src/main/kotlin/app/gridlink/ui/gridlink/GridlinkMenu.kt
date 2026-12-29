@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Snooze
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -548,6 +549,8 @@ fun GridlinkMenuPanel(
     unified: GridlinkUnifiedInbox? = null,
     /** True merges every account's inbox, false returns to the bound account's. */
     onSelectUnified: (Boolean) -> Unit = {},
+    /** "Hide All inboxes" from the row's long-press menu: the Settings switch, turned off. */
+    onHideUnified: () -> Unit = {},
     /**
      * The accounts the address row can switch to. Empty leaves the row a plain statement of who is
      * signed in, with nothing to tap and no arrow promising otherwise.
@@ -692,7 +695,7 @@ fun GridlinkMenuPanel(
             GridlinkSheetDivider()
             Spacer(Modifier.height(GridlinkSpacing.s12))
             if (unified != null) {
-                MenuUnifiedRows(unified, folders, onSelectUnified, onInbox = here.inbox)
+                MenuUnifiedRows(unified, folders, onSelectUnified, onHideUnified, onInbox = here.inbox)
             }
             // 🔴 The tree's own Inbox is suppressed while the pair above is drawn, for exactly the
             // reason Drafts is suppressed inside [MenuFolders]: the pair already offers that
@@ -916,9 +919,11 @@ private fun MenuUnifiedRows(
     unified: GridlinkUnifiedInbox,
     folders: List<GridlinkFolder>,
     onSelectUnified: (Boolean) -> Unit,
+    onHideUnified: () -> Unit,
     onInbox: Boolean = false,
 ) {
     val colors = GridlinkTheme.colors
+    var actionsOpen by rememberSaveable { mutableStateOf(false) }
     GridlinkSheetAction(
         label = stringResource(R.string.inbox_all_inboxes),
         icon = Icons.Outlined.AllInbox,
@@ -927,7 +932,36 @@ private fun MenuUnifiedRows(
         onClick = { onSelectUnified(true) },
         tint = if (unified.active) colors.accent else null,
         highlighted = onInbox && unified.active,
+        // A shortcut to the Settings > Accounts switch from the row itself (2.1.15). Hiding is
+        // undone from Settings, which is where the switch lives.
+        onLongClick = { actionsOpen = true },
     )
+    if (actionsOpen) {
+        GridlinkCenterSheet(onDismiss = { actionsOpen = false }) {
+            GridlinkSheetHeading(
+                title = stringResource(R.string.inbox_all_inboxes),
+                icon = Icons.Outlined.AllInbox,
+            )
+            GridlinkSheetDivider()
+            GridlinkSheetAction(
+                label = stringResource(R.string.inbox_all_inboxes_open),
+                icon = Icons.Outlined.AllInbox,
+                onClick = {
+                    actionsOpen = false
+                    onSelectUnified(true)
+                },
+            )
+            GridlinkSheetAction(
+                label = stringResource(R.string.inbox_all_inboxes_hide),
+                icon = Icons.Outlined.VisibilityOff,
+                onClick = {
+                    actionsOpen = false
+                    onHideUnified()
+                },
+            )
+            GridlinkSheetFooterSpace()
+        }
+    }
     GridlinkSheetAction(
         label = stringResource(R.string.folder_inbox),
         icon = Icons.Outlined.Inbox,
