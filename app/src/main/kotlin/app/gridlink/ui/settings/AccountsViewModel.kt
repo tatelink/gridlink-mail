@@ -24,6 +24,7 @@ import app.gridlink.core.data.pgp.PgpResult
 import app.gridlink.pgp.PgpProviders
 import app.gridlink.push.NewMailNotifier
 import app.gridlink.push.PushController
+import app.gridlink.ui.components.resolveAccountColors
 import app.gridlink.ui.connect.oauthFailureMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -211,10 +212,29 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Save the order the Accounts list now shows (a drag released). See [AccountStore.reorder]. */
-    fun reorder(orderedIds: List<String>) = store.reorder(orderedIds)
+    fun reorder(orderedIds: List<String>) {
+        keepAutoColors()
+        store.reorder(orderedIds)
+    }
 
     /** One step from the row's long-press menu, over the ids the Accounts list shows. */
-    fun move(shownIds: List<String>, id: String, move: AccountMove) = store.reorder(shownIds.moved(id, move))
+    fun move(shownIds: List<String>, id: String, move: AccountMove) {
+        keepAutoColors()
+        store.reorder(shownIds.moved(id, move))
+    }
+
+    /**
+     * An account with no chosen colour gets one by its place in the list ([resolveAccountColors]),
+     * so moving it would repaint it and every account it passed. Freeze those colours first, so an
+     * account keeps the colour the user already knows it by.
+     */
+    private fun keepAutoColors() {
+        val accounts = store.accounts()
+        val resolved = resolveAccountColors(accounts.map { it.id to it.color })
+        accounts.filter { it.color == null }.forEach { account ->
+            resolved[account.id]?.let { store.setColor(account.id, it) }
+        }
+    }
 
     /** The "Show All inboxes in the menu" switch. See [SettingsRepository.showAllInboxes]. */
     val showAllInboxes: StateFlow<Boolean> = settings.showAllInboxes
