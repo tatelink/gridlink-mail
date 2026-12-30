@@ -65,6 +65,7 @@ interface CalendarEventDao {
      * Cancelled rows are excluded here rather than at expansion time, so the common read never
      * carries them.
      */
+    @Transaction
     @Query(
         "SELECT * FROM calendar_events WHERE accountId = :accountId AND cancelled = 0 AND (" +
             "rrule IS NOT NULL OR (startDay <= :toDay AND COALESCE(endDay, startDay) >= :fromDay))",
@@ -82,6 +83,7 @@ interface CalendarEventDao {
      * etag is part of each row's identity here, a content edit re-emits just as a membership
      * change does. The rows themselves are loaded with [byHrefs] in bounded slices.
      */
+    @Transaction
     @Query(
         "SELECT href, etag FROM calendar_events WHERE accountId = :accountId AND cancelled = 0 AND (" +
             "rrule IS NOT NULL OR (startDay <= :toDay AND COALESCE(endDay, startDay) >= :fromDay))",
@@ -89,6 +91,7 @@ interface CalendarEventDao {
     fun observeRangeEtags(accountId: String, fromDay: Long, toDay: Long): Flow<List<DavStoredEtag>>
 
     /** Full rows for the given hrefs of one account: the slice loader behind [observeRangeEtags]. */
+    @Transaction
     @Query("SELECT * FROM calendar_events WHERE accountId = :accountId AND href IN (:hrefs)")
     suspend fun byHrefs(accountId: String, hrefs: List<String>): List<CalendarEventEntity>
 
@@ -103,6 +106,7 @@ interface CalendarEventDao {
      * mirror writes them as `STATUS_CANCELED` so a meeting called off still shows as called off in
      * the system calendar, rather than silently vanishing from it.
      */
+    @Transaction
     @Query("SELECT * FROM calendar_events WHERE accountId = :accountId")
     suspend fun allForAccount(accountId: String): List<CalendarEventEntity>
 
@@ -176,7 +180,14 @@ interface AddressBookContactDao {
      *
      * NOCASE on both keys because the sections are letters: `de Vries` and `De Vries` belong under
      * the same D, and a binary sort would file every lowercase surname after every uppercase one.
+     *
+     * 🔴 `@Transaction` is what keeps this from crashing (support 12-30-2026, Pixel 9: "Couldn't read
+     * row 488, col 0 from CursorWindow"). A result bigger than one cursor window is read by running
+     * the query again for each further window, and a sync deletes and re-inserts cards between two of
+     * those runs, so a row counted by the first can be gone by the next. One transaction is one
+     * snapshot for all of them. Any read here that returns many whole rows needs the same.
      */
+    @Transaction
     @Query(
         "SELECT * FROM address_book_contacts WHERE accountId = :accountId " +
             "ORDER BY fileAsFamily COLLATE NOCASE, fileAsGiven COLLATE NOCASE, displayName COLLATE NOCASE",
@@ -187,6 +198,7 @@ interface AddressBookContactDao {
     suspend fun byHref(accountId: String, href: String): AddressBookContactEntity?
 
     /** Every cached card for an account, unsorted: the system-contacts mirror's whole input. */
+    @Transaction
     @Query("SELECT * FROM address_book_contacts WHERE accountId = :accountId")
     suspend fun allForAccount(accountId: String): List<AddressBookContactEntity>
 

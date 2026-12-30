@@ -78,6 +78,7 @@ interface EmailDao {
     // Scoped by accountId as well as mailboxId: servers (e.g. Stalwart) number
     // mailboxes per-account, so two accounts' inboxes can share an id — without the
     // accountId these per-mailbox reads/writes would bleed across same-server accounts.
+    @Transaction
     @Query("SELECT * FROM emails WHERE accountId = :accountId AND mailboxId = :mailboxId ORDER BY sortKey DESC")
     suspend fun getByMailbox(accountId: String, mailboxId: String): List<EmailEntity>
 
@@ -390,10 +391,12 @@ interface EmailDao {
 
     /** Cached rows by id across accounts (unified-view selections; callers disambiguate
      *  by the returned rows' accountId). */
+    @Transaction
     @Query("SELECT * FROM emails WHERE id IN (:ids)")
     suspend fun emailsByIds(ids: List<String>): List<EmailEntity>
 
     /** Cached rows by id within one account (bulk actions running under its credentials). */
+    @Transaction
     @Query("SELECT * FROM emails WHERE accountId = :accountId AND id IN (:ids)")
     suspend fun emailsByIds(accountId: String, ids: List<String>): List<EmailEntity>
 
@@ -420,6 +423,7 @@ interface EmailDao {
      * was left. Two live reads of the same write cannot drift apart; one live and one frozen
      * always do.
      */
+    @Transaction
     @Query(
         "SELECT * FROM emails WHERE accountId = :accountId AND mailboxId IN (:mailboxIds) " +
             "AND COALESCE(threadId, id) = :threadKey ORDER BY sortKey DESC",

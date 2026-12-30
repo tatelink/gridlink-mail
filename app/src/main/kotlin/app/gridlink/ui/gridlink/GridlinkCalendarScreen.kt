@@ -260,7 +260,6 @@ fun GridlinkCalendarScreen(
     // Reported on arrival as well as on every tap, so the reading pane opens holding today's events
     // rather than waiting for a day to be tapped before it has anything to say.
     val reportDate = rememberUpdatedState(onSelectDate)
-    LaunchedEffect(selectedDate) { reportDate.value(selectedDate) }
     // The pane scrolled somewhere the grid is not marking, so the grid goes there.
     //
     // 🔴 The MONTH moves with it, not only the disc. The agenda's window is four weeks around
@@ -268,11 +267,23 @@ fun GridlinkCalendarScreen(
     // into the next month would move a selection onto a day the grid is not drawing, and the answer
     // to "which day am I reading" would be a highlight that is nowhere on screen. [anchor] is where
     // the view is pointed, so pointing it at the day is the whole of it.
-    LaunchedEffect(paneDate) {
-        val day = paneDate ?: return@LaunchedEffect
-        if (day == selectedDate) return@LaunchedEffect
-        selectedDate = day
-        if (YearMonth.from(day) != YearMonth.from(anchor)) anchor = day
+    //
+    // 🔴 ONE effect for both directions, and [agreedDay] is why it ends. As two effects, a frame in
+    // which both sides had moved made each copy the other's day, so they swapped days on every frame
+    // until the app was restarted (GitHub #53). Coming back to this tab with another day still held
+    // by the pane was enough to start it. Whichever side has left [agreedDay] is the one that moved;
+    // when both have, the grid wins, because it is the one under the finger.
+    var agreedDay by remember { mutableStateOf<LocalDate?>(null) }
+    LaunchedEffect(selectedDate, paneDate) {
+        val day = paneDate
+        if (day != null && day != selectedDate && selectedDate == agreedDay) {
+            agreedDay = day
+            selectedDate = day
+            if (YearMonth.from(day) != YearMonth.from(anchor)) anchor = day
+        } else if (selectedDate != agreedDay) {
+            agreedDay = selectedDate
+            reportDate.value(selectedDate)
+        }
     }
 
     // The agenda ignores the anchor and always centres on today. It has no steppers and no paging

@@ -18,6 +18,13 @@ import java.time.temporal.ChronoField
 import java.time.temporal.ChronoUnit
 
 /**
+ * The edits that make a new revision of an event (RFC 5546 section 2.1.4): when it is, how it
+ * repeats and where. A guest's calendar may ignore an update carrying the number it already holds,
+ * which is what a changed location did (GitHub #53).
+ */
+internal val NEW_REVISION_FIELDS = setOf(EventField.TIME, EventField.RECURRENCE, EventField.LOCATION)
+
+/**
  * Writing the edit form's fields as JSCalendar (RFC 8984), the counterpart to [ICalendar]'s
  * `buildEvent` and `patchEvent`.
  *
@@ -151,10 +158,10 @@ object JsCalendarWrite {
             set("recurrenceRule", rule ?: JsonNull)
         }
         val existingEvent = existingRaw?.let(JsCalendar::decode)
-        if (EventField.TIME in touched && existingEvent != null && instance == null) {
+        val existingGuests = existingEvent?.let { JsCalendar.parse(it, zone).firstOrNull()?.attendees }.orEmpty()
+        if (touched.any { it in NEW_REVISION_FIELDS } && existingEvent != null && instance == null) {
             set("sequence", JsonPrimitive(existingEvent.sequence + 1))
         }
-        val existingGuests = existingEvent?.let { JsCalendar.parse(it, zone).firstOrNull()?.attendees }.orEmpty()
         val rewriteAttendees = EventField.ATTENDEES in touched ||
             attendees.isNotEmpty() ||
             (EventField.TIME in touched && existingGuests.isNotEmpty())

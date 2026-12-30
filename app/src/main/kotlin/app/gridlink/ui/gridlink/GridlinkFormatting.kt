@@ -756,6 +756,9 @@ private sealed interface Entry {
  * neither side is an ordinary line, neither side needs a break made for it.
  */
 private fun breakBetween(previous: Entry, next: Entry): Boolean = when {
+    // The picture ends its own line, so the empty line under it is the one break AFTER the blank. A
+    // break here as well drew two empty lines in the sent mail for the one in the composer.
+    previous is Entry.Picture -> false
     previous is Entry.Plain && next is Entry.Plain -> true
     previous is Entry.Plain && previous.blank -> true
     next is Entry.Plain && next.blank -> true

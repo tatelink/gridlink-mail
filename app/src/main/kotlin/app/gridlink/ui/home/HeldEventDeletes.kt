@@ -1,5 +1,6 @@
 package app.gridlink.ui.home
 
+import app.gridlink.core.data.calendar.Attendee
 import app.gridlink.core.data.calendar.CalendarOccurrence
 import app.gridlink.ui.gridlink.GRIDLINK_UNDO_WINDOW_MS
 import app.gridlink.ui.gridlink.GridlinkUndoEventDelete
@@ -13,7 +14,13 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** One calendar delete: the file at [href], or only the occurrence of it that falls on [day]. */
-data class HeldEventDelete(val accountId: String, val href: String, val day: LocalDate?) {
+data class HeldEventDelete(
+    val accountId: String,
+    val href: String,
+    val day: LocalDate?,
+    /** Who has to be told, when the event is ours and has guests. Empty tells nobody. */
+    val guests: List<Attendee> = emptyList(),
+) {
 
     /** Whether [occurrence], read from [account]'s calendar, is something this delete takes away. */
     fun covers(account: String?, occurrence: CalendarOccurrence): Boolean =

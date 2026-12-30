@@ -1,5 +1,6 @@
 package app.gridlink.ui.gridlink
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import app.gridlink.ui.theme.GridlinkMode
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -16,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 /**
  * What the reading pane shows on the calendar tab, unfolded, as the month grid is tapped around.
@@ -68,6 +71,36 @@ class GridlinkCalendarPaneTest {
         rule.onNodeWithText("17").performClick()
         rule.waitForIdle()
         assertTrue("the tapped day should have taken the pane", paneIsAgenda())
+    }
+
+    /** GitHub #53: the grid and the pane swapped days on every frame, so this never went idle. */
+    @Test
+    fun comingBackWithAnotherDayHeldByThePane_settles() {
+        val pane = mutableStateOf<LocalDate?>(LocalDate.of(2026, 7, 17))
+        var reports = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            GridlinkApp(initialModeOverride = GridlinkMode.DAY) {
+                GridlinkCalendarScreen(
+                    destination = GridlinkDestination.CALENDAR,
+                    onSelectDestination = {},
+                    onSelectDate = {
+                        reports++
+                        pane.value = it
+                    },
+                    paneDate = pane.value,
+                )
+            }
+        }
+        repeat(60) { rule.mainClock.advanceTimeByFrame() }
+        assertTrue("reported $reports times", reports in 1..2)
+
+        // The pane scrolling somewhere still moves the grid, and is not reported back.
+        val before = reports
+        pane.value = LocalDate.of(2026, 7, 20)
+        repeat(60) { rule.mainClock.advanceTimeByFrame() }
+        assertEquals(before, reports)
+        assertEquals(LocalDate.of(2026, 7, 20), pane.value)
     }
 
     @Test

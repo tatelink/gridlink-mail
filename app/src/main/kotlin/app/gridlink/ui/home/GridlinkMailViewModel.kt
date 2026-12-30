@@ -12,6 +12,7 @@ import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.util.Log
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
@@ -32,6 +33,7 @@ import app.gridlink.core.data.mail.MailSearchResult
 import app.gridlink.core.data.mail.Mdn
 import app.gridlink.core.data.mail.ScopedInboxRow
 import app.gridlink.core.data.mail.matchesFilter
+import app.gridlink.core.data.text.attachmentMimeType
 import app.gridlink.core.jmap.ContentTooLargeException
 import app.gridlink.core.jmap.DownloadLimits
 import app.gridlink.core.jmap.OutgoingLimits
@@ -2568,7 +2570,12 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 val file = storage.cacheAttachment(part.name, bytes)
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
                 val view = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, part.type ?: "*/*")
+                    .setDataAndType(
+                        uri,
+                        // Not the declared type as it stands: a PDF sent as "octet-stream" reached
+                        // apps that claim any file and cannot ask for its password.
+                        attachmentMimeType(part.type, part.name, MimeTypeMap.getSingleton()::getMimeTypeFromExtension),
+                    )
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 // A chooser, not a bare ACTION_VIEW: with no handler installed a bare intent throws
                 // and with several the picker is the right answer anyway. The chooser shows its own

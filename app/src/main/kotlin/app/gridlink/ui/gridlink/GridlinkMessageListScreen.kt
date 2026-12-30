@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -270,6 +271,8 @@ fun GridlinkMessageListScreen(
     onSearchQuery: (query: String, folderId: String?) -> Unit = { _, _ -> },
     /** Reports whether the header's search pill is expanded, so address filters can run blank-query searches. */
     onSearchOpenChange: (Boolean) -> Unit = {},
+    /** A new value scrolls the list to its newest mail. See [GridlinkChromeState.routeInbox]. */
+    topRequest: Int = 0,
     /**
      * Which quick filters are lit, reported upward on every tap.
      *
@@ -453,6 +456,14 @@ fun GridlinkMessageListScreen(
     // The lit chips, saved and re-reported on the way back in. See [rememberGridlinkFilter].
     var filter by rememberGridlinkFilter(initialFilter, onFilter)
     val listState = rememberLazyListState()
+    // An inbox picked in the drawer opens on its newest mail, not where the last one was left. An
+    // unchanged number is no request: coming back to this tab keeps its place.
+    var topHandled by remember { mutableIntStateOf(topRequest) }
+    LaunchedEffect(topRequest) {
+        if (topRequest == topHandled) return@LaunchedEffect
+        topHandled = topRequest
+        listState.scrollToItem(0)
+    }
     val scope = rememberCoroutineScope()
 
     // What the three swipe slots are set to. Read once for the whole list rather than per row: it is
@@ -512,6 +523,9 @@ fun GridlinkMessageListScreen(
     // still in the list above, it is simply being animated out. Keeping it in the list is what lets
     // the recycle loop hoist it while it is invisible and then let it animate back in.
     var removedIds by remember { mutableStateOf(emptySet<String>()) }
+
+    // A new object for each new pair of lists, which is what the comparison is made on.
+    GridlinkStayAtTop(listState, remember(humans, robots) { Any() })
 
     // Re-seed from the cache whenever it changes. See the 🔴 on [mail] for why this screen holds
     // copies at all rather than rendering the flow directly.
@@ -1930,7 +1944,15 @@ private fun GridlinkPullIndicator(
             // of this that has to be right: it is the difference between a pull that committed and
             // one that is about to snap back, and there is no other cue for that.
             text = when {
-                refreshing -> stringResource(R.string.gl_list_syncing_all_accounts)
+                // Only the merged list pulls every account. Saying "all accounts" over one account's
+                // inbox told people a manual account's refresh had started the others too.
+                refreshing -> stringResource(
+                    if (LocalGridlinkChrome.current.config.unifiedInbox?.active == true) {
+                        R.string.gl_list_syncing_all_accounts
+                    } else {
+                        R.string.gl_list_sync_syncing
+                    },
+                )
                 fraction >= 1f -> stringResource(R.string.gl_list_pull_release)
                 else -> stringResource(R.string.gl_list_pull_to_refresh)
             },

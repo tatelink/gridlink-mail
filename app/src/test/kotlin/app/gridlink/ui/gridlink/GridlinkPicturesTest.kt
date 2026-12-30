@@ -52,6 +52,17 @@ class GridlinkPicturesTest {
         assertTrue(GridlinkPictureSize.LARGE.available(0))
     }
 
+    /** Support 12-30-2026: every picture came out with one more empty line under it than was typed. */
+    @Test fun `empty lines under a picture are sent as typed and read back as typed`() {
+        for (blank in 0..3) {
+            val text = "Hi\n$p\n" + "\n".repeat(blank) + "end"
+            val html = formattedHtml(GridlinkBody(text, pictures = listOf(porch)))
+            assertEquals("Hi", html.substringBefore("<img"))
+            assertEquals("<br>".repeat(blank) + "end", html.substringAfter('>'))
+            assertEquals(text, parseFormattedHtml(html)?.text)
+        }
+    }
+
     @Test fun `the plain part keeps the words and leaves the picture's line empty`() {
         val body = GridlinkBody("Hi Sam\n$p\nLooks great", pictures = listOf(porch))
         assertEquals("Hi Sam\n\nLooks great", formattedPlain(body))
