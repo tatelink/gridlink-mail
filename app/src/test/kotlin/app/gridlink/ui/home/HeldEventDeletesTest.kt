@@ -1,5 +1,6 @@
 package app.gridlink.ui.home
 
+import app.gridlink.core.data.calendar.Attendee
 import app.gridlink.core.data.calendar.CalendarOccurrence
 import app.gridlink.ui.gridlink.GRIDLINK_UNDO_WINDOW_MS
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -44,6 +45,17 @@ class HeldEventDeletesTest {
         assertEquals(listOf(delete()), deletes.hidden.value)
         assertNotNull(deletes.offer.value)
         assertTrue(sent.isEmpty())
+    }
+
+    /** GitHub #53: a deleted meeting has to reach the send with the people it must be cancelled for. */
+    @Test
+    fun theGuestsTravelWithTheDelete() = runTest {
+        val guests = listOf(Attendee(email = "avery@gridlink.me"))
+        val deletes = deletes()
+        deletes.hold(delete().copy(guests = guests))
+        deletes.commit()
+        advanceUntilIdle()
+        assertEquals(guests, sent.single().guests)
     }
 
     @Test

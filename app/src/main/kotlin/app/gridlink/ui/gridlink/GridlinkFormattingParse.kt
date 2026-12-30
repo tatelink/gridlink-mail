@@ -74,6 +74,8 @@ private class FormattedHtmlParser(private val html: String) {
                     // A <br> straight after a block IS that block's line ending, not a second one:
                     // it pays the debt [separate] would otherwise have paid, and adds nothing.
                     blockJustClosed = false
+                    // Under a picture it is an empty line: the picture ended its own.
+                    if (text.lastOrNull() == GRIDLINK_PICTURE_CHAR) text.append('\n')
                     text.append('\n')
                 }
                 html.startsWith("<b>", at) -> { at += 3; push(GridlinkMark.BOLD) }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -21,6 +22,7 @@ import app.gridlink.core.data.calendar.EventField
 import app.gridlink.core.data.contacts.ContactEdit
 import app.gridlink.core.data.dav.DavSyncOutcome
 import app.gridlink.core.data.db.AddressBookContactEntity
+import app.gridlink.core.data.text.attachmentMimeType
 import app.gridlink.core.jmap.DownloadLimits
 import app.gridlink.core.jmap.OutgoingLimits
 import app.gridlink.ui.gridlink.DEFAULT_DURATION_MINUTES
@@ -118,9 +120,14 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
         scope = application.container.appScope,
         send = { held ->
             val outcome = if (held.day == null) {
-                repo.deleteEvent(held.accountId, held.href)
+                repo.deleteEvent(
+                    held.accountId,
+                    held.href,
+                    guests = held.guests,
+                    sendInvites = held.guests.isNotEmpty(),
+                )
             } else {
-                repo.excludeOccurrence(held.accountId, held.href, held.day)
+                repo.excludeOccurrence(held.accountId, held.href, held.day, notifyGuests = held.guests.isNotEmpty())
             }
             outcome.error
         },
@@ -142,7 +149,9 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
         val (href, day) = GridlinkDavMapping.eventEdit(event.handle)
         if (href.isBlank()) return
         val only = day.takeIf { event.repeating && scope == GridlinkEventEditScope.THIS_EVENT }
-        eventDeletes.hold(HeldEventDelete(accountId = id, href = href, day = only))
+        // Only the organiser cancels a meeting for everyone; a guest's delete is theirs alone.
+        val guests = if (event.isSelfOrganizer) event.guests.map { it.toAttendee() } else emptyList()
+        eventDeletes.hold(HeldEventDelete(accountId = id, href = href, day = only, guests = guests))
     }
 
     /** Put the held event back. Nothing was sent, so there is nothing to ask the server for. */
@@ -608,7 +617,14 @@ class GridlinkDavViewModel(application: Application) : AndroidViewModel(applicat
                 val file = storage.cacheAttachment(attachment.name, bytes)
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
                 val view = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, outcome.contentType ?: "*/*")
+                    .setDataAndType(
+                        uri,
+                        attachmentMimeType(
+                            outcome.contentType,
+                            attachment.name,
+                            MimeTypeMap.getSingleton()::getMimeTypeFromExtension,
+                        ),
+                    )
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 // A chooser rather than a bare ACTION_VIEW, for the reader's reason: a bare intent
                 // throws when nothing is installed to handle the type, and the chooser shows its

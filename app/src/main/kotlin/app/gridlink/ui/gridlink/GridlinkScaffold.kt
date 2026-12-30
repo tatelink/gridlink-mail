@@ -1374,6 +1374,9 @@ fun GridlinkRoot(
      */
     var calendarDay by remember { mutableStateOf<LocalDate?>(null) }
 
+    /** Goes up each time the drawer opens an inbox, so the list shows its newest mail. */
+    var inboxTopRequest by remember { mutableIntStateOf(0) }
+
     /** The open mailbox, by id, for the reason the three above are ids: folding destroys the activity. */
     var openFolderId by rememberSaveable(initialFolderId) { mutableStateOf(initialFolderId) }
 
@@ -2113,6 +2116,7 @@ fun GridlinkRoot(
                 destination = GridlinkDestination.INBOX
                 openFolderId = null
                 openId = null
+                inboxTopRequest += 1
                 progress.snapTo(0f)
                 chromeState.consumeInboxRoute()
             }
@@ -2850,6 +2854,7 @@ fun GridlinkRoot(
                             // full-screen thread, and it would be marked for the benefit of nobody.
                             currentId = if (twoPane) visibleOpenId else null,
                             covered = listCovered,
+                            topRequest = inboxTopRequest,
                             onFiled = { ids ->
                                 // Only the message the pane is actually showing. Archiving four rows
                                 // none of which is open must leave the pane exactly where it was.

@@ -1601,7 +1601,12 @@ class DavRepository(
      * @param day which occurrence, by its ORIGINAL day in the series' own zone.
      */
     @Suppress("ReturnCount")
-    suspend fun excludeOccurrence(accountId: String, href: String, day: LocalDate): DavWriteOutcome {
+    suspend fun excludeOccurrence(
+        accountId: String,
+        href: String,
+        day: LocalDate,
+        notifyGuests: Boolean = false,
+    ): DavWriteOutcome {
         if (accountStore.account(accountId)?.syncSelection?.calendar != true) {
             return DavWriteOutcome(error = "Turn on calendar sync for this account to save events")
         }
@@ -1624,7 +1629,14 @@ class DavRepository(
                     JsCalendarWrite.exclude(instance),
                     client.overridesOf(session, jmapAccountId, remoteId, auth),
                 )
-                client.updateCalendarEvent(session, jmapAccountId, remoteId, write, auth)
+                client.updateCalendarEvent(
+                    session,
+                    jmapAccountId,
+                    remoteId,
+                    write,
+                    auth,
+                    sendSchedulingMessages = notifyGuests,
+                )
                 remoteId
             }
         }

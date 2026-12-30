@@ -169,6 +169,43 @@ class CalendarInviteAuthoringTest {
         assertEquals(listOf("ACCEPTED", "TENTATIVE"), afterRename.attendees.map { it.partstat })
     }
 
+    /** GitHub #53: a guest's calendar may ignore an update whose number has not moved. */
+    @Test
+    fun `a new place is a new revision and keeps the answers`() {
+        val created = ICalendar.buildEvent(
+            uid = "place-53",
+            summary = "Product Design Sync",
+            start = nineAm,
+            end = tenAm,
+            allDay = false,
+            zone = zone,
+            location = "Studio B",
+            description = null,
+            nowMillis = nowMillis,
+            organizerEmail = "tate@gridlink.me",
+            organizerCn = "Tate",
+            attendees = listOf(Attendee(email = "avery@gridlink.me", cn = "Avery Chen", partstat = "ACCEPTED")),
+        )
+        val written = ICalendar.patchEvent(
+            raw = created,
+            uid = "place-53",
+            touched = setOf(EventField.LOCATION),
+            summary = "Product Design Sync",
+            start = nineAm,
+            end = tenAm,
+            allDay = false,
+            zone = zone,
+            location = "Studio C",
+            description = null,
+            category = null,
+            reminders = emptyList(),
+        )!!
+        assertEquals("one revision number, not two", 1, "SEQUENCE:".toRegex().findAll(written).count())
+        val moved = ICalendar.parse(written)!!
+        assertEquals(1, moved.sequence)
+        assertEquals(listOf("ACCEPTED"), moved.attendees.map { it.partstat })
+    }
+
     @Test
     fun `patchEvent adds guests and resets PARTSTAT with bumped SEQUENCE when TIME changes`() {
         val guests = listOf(

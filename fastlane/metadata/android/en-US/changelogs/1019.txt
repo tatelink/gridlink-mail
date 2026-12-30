@@ -1,0 +1,7 @@
+Gridlink Mail 2.1.16.
+
+- Calendar: deleting a meeting now sends guests a cancellation. The calendar no longer gets stuck refreshing.
+- Mail opens without waiting for a sync, and dead connections are replaced in seconds.
+- Search: a cancelled search no longer holds up the next one.
+- The inbox opens on your newest mail.
+- Fixes: a crash while reading contacts, PDFs opening in the wrong app, and an extra blank line under pictures.

@@ -8,7 +8,9 @@ import app.gridlink.core.imap.ImapClient
 import app.gridlink.core.imap.ImapSearchCriteria
 import app.gridlink.core.imap.SmtpClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -133,6 +135,105 @@ class ImapProgressiveSearchTest {
     }
 
     @Test
+    fun `cancelling a search returns at once while the server is still thinking`() = runBlocking {
+        val searching = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        MultiConnectionImap { _, tag, line, _ ->
+            when {
+                line.startsWith("SELECT") -> selectOk(tag)
+                line.startsWith("UID SEARCH") -> {
+                    searching.complete(Unit)
+                    release.await(SYNC_HOLD_SECONDS, TimeUnit.SECONDS)
+                    "* SEARCH\r\n$tag OK search done\r\n"
+                }
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val service = newService()
+            val search = async(Dispatchers.IO) {
+                service.search(
+                    credentials = server.credentials,
+                    mailboxIds = listOf("INBOX"),
+                    criteria = ImapSearchCriteria(text = "invoice"),
+                    requireAttachment = false,
+                    limit = SEARCH_LIMIT,
+                )
+            }
+            try {
+                searching.await()
+                withTimeout(CANCEL_TIMEOUT_MS) { search.cancelAndJoin() }
+                assertTrue(search.isCancelled)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun `a message is read and marked while a sync holds the account's connection`() = runBlocking {
+        val syncEnteredList = CompletableDeferred<Unit>()
+        val releaseSync = CountDownLatch(1)
+        MultiConnectionImap { connIndex, tag, line, _ ->
+            when {
+                connIndex == 1 && line.startsWith("LIST") -> {
+                    syncEnteredList.complete(Unit)
+                    releaseSync.await(SYNC_HOLD_SECONDS, TimeUnit.SECONDS)
+                    "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n$tag OK list done\r\n"
+                }
+                line.startsWith("SELECT") -> selectOk(tag)
+                line.startsWith("UID FETCH") ->
+                    "* 1 FETCH (UID $NEWER_UID BODY[] {5}\r\nhello)\r\n$tag OK fetch done\r\n"
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val service = newService()
+            val syncJob = async {
+                service.loadFolder(server.credentials, requestedMailboxId = "INBOX", limit = SEARCH_LIMIT)
+            }
+            try {
+                syncEnteredList.await()
+                withTimeout(SEARCH_TIMEOUT_MS) {
+                    assertEquals("hello", service.fetchSource(server.credentials, "INBOX", NEWER_UID))
+                    service.markSeen(server.credentials, "INBOX", NEWER_UID)
+                }
+                assertTrue("sync must still be in flight", syncJob.isActive)
+            } finally {
+                releaseSync.countDown()
+                syncJob.await()
+            }
+        }
+    }
+
+    /** A phone that slept leaves a connection that looks open and answers nothing (support 12-29-2026). */
+    @Test
+    fun `a message opens on a new connection when the idle one has gone silent`() = runBlocking {
+        val release = CountDownLatch(1)
+        MultiConnectionImap { connIndex, tag, line, _ ->
+            when {
+                connIndex == 1 && line.startsWith("NOOP") -> {
+                    release.await(SILENT_SECONDS, TimeUnit.SECONDS)
+                    "$tag OK too late\r\n"
+                }
+                line.startsWith("SELECT") -> selectOk(tag)
+                line.startsWith("UID FETCH") ->
+                    "* 1 FETCH (UID $NEWER_UID BODY[] {5}\r\nhello)\r\n$tag OK fetch done\r\n"
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val service = newService(idleProbeAfterMs = 0L)
+            try {
+                withTimeout(PROBE_TIMEOUT_MS) {
+                    assertEquals("hello", service.fetchSource(server.credentials, "INBOX", NEWER_UID))
+                    assertEquals("hello", service.fetchSource(server.credentials, "INBOX", NEWER_UID))
+                }
+                assertEquals(2, server.connectionsOpened.get())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
     fun `MailRepository search populates never-synced IMAP folders before reading searchOrder`() {
         val source = locate("core/data/src/main/kotlin/app/gridlink/core/data/mail/MailRepository.kt").readText()
         val start = source.indexOf("suspend fun search(credentials: AccountCredentials")
@@ -145,7 +246,10 @@ class ImapProgressiveSearchTest {
         assertTrue("search must ensure IMAP folders are cached before reading searchOrder", populateIdx in 1..<knownIdx)
     }
 
-    private fun newService() = ImapMailService(
+    private fun newService(
+        idleProbeAfterMs: Long = ImapMailService.IDLE_PROBE_AFTER_MS,
+    ) = ImapMailService(
+        idleProbeAfterMs = idleProbeAfterMs,
         imapClient = ImapClient(),
         smtpClient = SmtpClient(),
         tokenRefresher = OAuthTokenRefresher(
@@ -246,6 +350,9 @@ class ImapProgressiveSearchTest {
         const val SEARCH_LIMIT = 50
         const val SEARCH_TIMEOUT_MS = 3_000L
         const val SYNC_HOLD_SECONDS = 5L
+        const val CANCEL_TIMEOUT_MS = 2_000L
+        const val SILENT_SECONDS = 30L
+        const val PROBE_TIMEOUT_MS = 15_000L
         const val ACCEPT_BACKLOG = 8
         const val JOIN_TIMEOUT_MS = 1_000L
     }

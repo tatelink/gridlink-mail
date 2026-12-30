@@ -88,7 +88,7 @@ class ImapClient {
  * A connected, logged-in IMAP session. Stateful (SELECT then FETCH), so callers
  * keep it for a unit of work and [close] it after. Not thread-safe.
  */
-class ImapSession(private var socket: Socket) : Closeable {
+class ImapSession(@Volatile private var socket: Socket) : Closeable {
     private var input = ImapParser(BufferedInputStream(socket.inputStream))
     private var output: OutputStream = socket.outputStream
     private var tagN = 0
@@ -621,8 +621,11 @@ class ImapSession(private var socket: Socket) : Closeable {
             if (!search.needsUtf8) throw e
             command("UID SEARCH ${search.arguments(declareUtf8 = false)}")
         }
-        val line = result.untagged.firstOrNull { it.getOrNull(1) == "SEARCH" } ?: return emptyList()
-        return line.drop(2).mapNotNull { (it as? String)?.toLongOrNull() }
+        // Every SEARCH line, not the first: a server may split its answer, and the rest is hits too.
+        return result.untagged
+            .filter { it.getOrNull(1) == "SEARCH" }
+            .flatMap { line -> line.drop(2).mapNotNull { (it as? String)?.toLongOrNull() } }
+            .distinct()
     }
 
     /**
@@ -647,7 +650,7 @@ class ImapSession(private var socket: Socket) : Closeable {
      * [cap] of them, but it must still parse every one, which is the work this avoids. Worth
      * revisiting the day a real Trash exceeds the cap.
      *
-     * Unlike [searchUids] this reads EVERY untagged `SEARCH` line, not just the first: a server
+     * Like [searchUids] this reads EVERY untagged `SEARCH` line, not just the first: a server
      * is free to split a long result across several, and here a dropped tail would silently
      * shorten the list of what to destroy. No `CHARSET` question either — `ALL` is pure ASCII.
      */
@@ -795,6 +798,19 @@ class ImapSession(private var socket: Socket) : Closeable {
                 return
             }
         }
+    }
+
+    /** Ask the server for nothing, to find out whether the connection is still there. */
+    fun noop() {
+        command("NOOP")
+    }
+
+    /**
+     * Drop the connection now, from ANY thread. The one member that is safe to call while another
+     * thread is blocked in a read: closing the socket is what makes that read return.
+     */
+    fun abort() {
+        runCatching { socket.close() }
     }
 
     /**

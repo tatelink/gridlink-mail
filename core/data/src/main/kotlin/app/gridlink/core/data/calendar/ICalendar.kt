@@ -851,8 +851,9 @@ object ICalendar {
     private fun removedNames(touched: Set<EventField>): Set<String> = buildSet {
         if (EventField.TITLE in touched) add("SUMMARY")
         if (EventField.TIME in touched) {
-            add("DTSTART"); add("DTEND"); add("DURATION"); add("SEQUENCE")
+            add("DTSTART"); add("DTEND"); add("DURATION")
         }
+        if (touched.any { it in NEW_REVISION_FIELDS }) add("SEQUENCE")
         if (EventField.LOCATION in touched) add("LOCATION")
         if (EventField.NOTES in touched) add("DESCRIPTION")
         if (EventField.CATEGORY in touched) add("CATEGORIES")
@@ -996,7 +997,7 @@ object ICalendar {
                 addAll(timeLines(keep, allDay, start, end, zone))
             }
             addAll(attendeeLines)
-            if (EventField.TIME in touched) add("SEQUENCE:${target.sequence + 1}")
+            if (touched.any { it in NEW_REVISION_FIELDS }) add("SEQUENCE:${target.sequence + 1}")
         }
         val removed = buildSet {
             addAll(removedNames(touched))

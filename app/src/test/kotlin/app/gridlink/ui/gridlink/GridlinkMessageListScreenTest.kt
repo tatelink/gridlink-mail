@@ -8,9 +8,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import app.gridlink.core.data.mail.MailFilter
@@ -170,6 +173,40 @@ class GridlinkMessageListScreenTest {
     private fun sheetLine(vararg text: String) = rule.onNode(hasTextExactly(*text) and hasClickAction())
 
     private fun top(text: String) = rule.onNodeWithText(text).getUnclippedBoundsInRoot().top
+
+    // ---- where the list rests ---------------------------------------------------------------------
+
+    private fun earlierMail(count: Int) = GridlinkMailContent(
+        humans = (1..count).map { message("$it", "Earlier number $it", section = GridlinkSection.EARLIER) },
+        bundle = null,
+    )
+
+    private fun firstMailOfTheDayArrives() {
+        val current = hostMail!!
+        hostMail = current.copy(humans = listOf(message("new", "First today", unread = true)) + current.humans)
+        rule.waitForIdle()
+    }
+
+    /** Support 12-29-2026: its TODAY heading went in above the EARLIER one the list was holding on to. */
+    @Test
+    fun theFirstMailOfTheDay_isInView_whenTheListRestsAtItsTop() {
+        show(mail = earlierMail(40))
+        rule.onNodeWithText("Earlier number 1").assertIsDisplayed()
+        firstMailOfTheDayArrives()
+        rule.onNodeWithText("TODAY").assertIsDisplayed()
+        rule.onNodeWithText("First today").assertIsDisplayed()
+    }
+
+    @Test
+    fun aListScrolledDown_keepsItsPlace_whenMailArrives() {
+        show(mail = earlierMail(40))
+        rule.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        rule.waitForIdle()
+        val before = top("Earlier number 22")
+        firstMailOfTheDayArrives()
+        assertEquals(before, top("Earlier number 22"))
+        rule.onNodeWithText("First today").assertDoesNotExist()
+    }
 
     // ---- what the list draws ----------------------------------------------------------------------
 

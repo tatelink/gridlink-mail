@@ -28,15 +28,21 @@ import app.gridlink.core.imap.searchFolders
 import app.gridlink.core.jmap.model.EmailAddress
 import app.gridlink.core.jmap.model.SearchQuery
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.SocketTimeoutException
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /** A folder's mailboxes + a fetched page, ready for the cache. */
 data class ImapFolderLoad(
@@ -179,15 +185,28 @@ class ImapMailService(
     private val tokenRefresher: OAuthTokenRefresher,
     /** Where each folder's UIDVALIDITY is remembered; [UidValidityStore.None] verifies nothing. */
     private val uidValidity: UidValidityStore = UidValidityStore.None,
+    /** How long a pooled connection may sit unused before it is checked. See [dropIfDead]. */
+    private val idleProbeAfterMs: Long = IDLE_PROBE_AFTER_MS,
 ) {
     /** A pooled, reusable connection for one account. */
     private class Pooled {
         val mutex = Mutex()
         var session: ImapSession? = null
         var config: MailServerConfig? = null
+
+        /** When a command last finished on [session], monotonic. See [dropIfDead]. */
+        var lastUsedNanos: Long = 0L
     }
 
     private val pool = ConcurrentHashMap<String, Pooled>()
+
+    /**
+     * A second connection per account, for what the user is waiting to SEE: a message's source and
+     * its attachments. On the sync connection an opened message queued behind whatever sync was
+     * running, and behind a dead connection for as long as that took to be noticed ("Loading
+     * message..." until the app was force closed, support 12-29-2026).
+     */
+    private val readerPool = ConcurrentHashMap<String, Pooled>()
 
     /**
      * Run [block] on the account's pooled IMAP session, opening or reconnecting as
@@ -201,11 +220,12 @@ class ImapMailService(
     private suspend fun <T> withSession(
         credentials: AccountCredentials,
         budgetMs: Int = 0,
+        lane: ConcurrentHashMap<String, Pooled> = pool,
         block: (ImapSession) -> T,
     ): T =
         withContext(Dispatchers.IO) {
             val config = config(credentials.imap ?: error("Account has no IMAP server configured."), credentials)
-            val pooled = pool.getOrPut(credentials.id) { Pooled() }
+            val pooled = lane.getOrPut(credentials.id) { Pooled() }
             pooled.mutex.withLock {
                 // Reconnect if the account's server settings changed.
                 if (pooled.config != null && pooled.config != config) {
@@ -213,9 +233,32 @@ class ImapMailService(
                     pooled.session = null
                 }
                 pooled.config = config
-                runWithRetry(pooled, config, budgetMs, block)
+                dropIfDead(pooled)
+                try {
+                    runWithRetry(pooled, config, budgetMs, block)
+                } finally {
+                    pooled.lastUsedNanos = System.nanoTime()
+                }
             }
         }
+
+    /**
+     * Check a connection that has been sitting idle before trusting it with real work.
+     *
+     * A phone that slept or changed network leaves a connection that looks open and answers
+     * nothing. Real work found that out only after [ImapBudget.STALL_READ_MS], two minutes of a
+     * message that will not load. A NOOP is one short line each way, so its silence means the same
+     * thing after a few seconds.
+     */
+    private fun dropIfDead(pooled: Pooled) {
+        val session = pooled.session ?: return
+        val idleMs = (System.nanoTime() - pooled.lastUsedNanos) / NANOS_PER_MS
+        if (idleMs < idleProbeAfterMs) return
+        if (runCatching { session.withReadTimeout(IDLE_PROBE_READ_MS) { session.noop() } }.isFailure) {
+            session.abort()
+            pooled.session = null
+        }
+    }
 
     private suspend fun <T> runWithRetry(
         pooled: Pooled,
@@ -300,12 +343,13 @@ class ImapMailService(
         mailboxId: String,
         budgetMs: Int = 0,
         expectedUidValidity: Long? = null,
+        lane: ConcurrentHashMap<String, Pooled> = pool,
         block: (ImapSession, ImapMailboxStatus) -> T,
     ): T {
         val recorded = uidValidity.recorded(credentials.id, mailboxId)
         var observed = 0L
         val result = try {
-            withSession(credentials, budgetMs) { session ->
+            withSession(credentials, budgetMs, lane) { session ->
                 val status = session.select(mailboxId, expectedUidValidity ?: recorded)
                 observed = status.uidValidity
                 block(session, status)
@@ -424,10 +468,11 @@ class ImapMailService(
 
     /** Close and forget an account's pooled connection (e.g. on sign-out). */
     suspend fun disconnect(accountId: String) {
-        val pooled = pool.remove(accountId) ?: return
-        pooled.mutex.withLock {
-            pooled.session?.let { runCatching { it.close() } }
-            pooled.session = null
+        listOfNotNull(pool.remove(accountId), readerPool.remove(accountId)).forEach { pooled ->
+            pooled.mutex.withLock {
+                pooled.session?.let { runCatching { it.close() } }
+                pooled.session = null
+            }
         }
     }
 
@@ -655,9 +700,9 @@ class ImapMailService(
         messages to status.exists
     }
 
-    /** Mark a message seen on the server (UID STORE +FLAGS \Seen). */
+    /** The mark an opening message makes, on the connection that message was read over. */
     suspend fun markSeen(credentials: AccountCredentials, mailboxId: String, uid: Long) =
-        setFlag(credentials, mailboxId, uid, "\\Seen", true)
+        onMailbox(credentials, mailboxId, lane = readerPool) { session, _ -> session.setFlag(uid, "\\Seen", true) }
 
     /** Set or clear an IMAP flag (e.g. \Seen, \Flagged) on a message. */
     suspend fun setFlag(credentials: AccountCredentials, mailboxId: String, uid: Long, flag: String, set: Boolean) =
@@ -722,9 +767,12 @@ class ImapMailService(
 
     /** Fetch several messages by UID from one folder in a single session (e.g. to re-cache a restored batch). */
     suspend fun fetchByUids(credentials: AccountCredentials, mailboxId: String, uids: List<Long>): List<EmailEntity> =
-        if (uids.isEmpty()) emptyList()
-        else onMailbox(credentials, mailboxId) { session, _ ->
-            session.fetchUids(uids).map { it.toEntity(credentials.id, mailboxId) }
+        if (uids.isEmpty()) {
+            emptyList()
+        } else {
+            onMailbox(credentials, mailboxId, lane = readerPool) { session, _ ->
+                session.fetchUids(uids).map { it.toEntity(credentials.id, mailboxId) }
+            }
         }
 
     /** Create a folder if it doesn't exist (e.g. an Archive on first archive). */
@@ -743,12 +791,39 @@ class ImapMailService(
      * Run [block] on a dedicated, short-lived IMAP connection that bypasses the per-account sync
      * pool mutex, always closing the socket on exit. Used for interactive search so a 50-100+
      * folder walk never sits blocked behind an in-flight background folder sync.
+     *
+     * 🔴 Cancelling returns AT ONCE. The work is a blocking read, which no cancellation reaches, and
+     * the caller used to be held until that read came back. The search pill starts its next search
+     * only when the last one has let go, so pressing Enter (the keyboard rewrites "invoice" as
+     * "Invoice") or switching folder left placeholders on screen for as long as the abandoned search
+     * took (support 12-29-2026). So the work runs beside the caller, and its socket is closed under it.
      */
     private suspend fun <T> withDedicatedSession(
         credentials: AccountCredentials,
         budgetMs: Int = 0,
         block: (ImapSession) -> T,
-    ): T = withContext(Dispatchers.IO) {
+    ): T {
+        val open = AtomicReference<ImapSession?>(null)
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val work = scope.async {
+            runDedicated(credentials, budgetMs, open, block)
+        }
+        try {
+            return work.await()
+        } catch (cancelled: CancellationException) {
+            work.cancel(cancelled)
+            // Off the caller: it is usually the main thread, and closing a TLS socket writes to it.
+            scope.launch { open.get()?.abort() }
+            throw cancelled
+        }
+    }
+
+    private suspend fun <T> runDedicated(
+        credentials: AccountCredentials,
+        budgetMs: Int,
+        open: AtomicReference<ImapSession?>,
+        block: (ImapSession) -> T,
+    ): T {
         val endpoint = credentials.imap ?: error("Account has no IMAP server configured.")
         val serverConfig = config(endpoint, credentials)
         val deadline = ImapBudget.deadline(budgetMs, System.currentTimeMillis())
@@ -756,13 +831,16 @@ class ImapMailService(
             ImapBudget.remaining(deadline, System.currentTimeMillis()),
             ImapBudget.STALL_CONNECT_MS,
         )
-        val session = imapClient.connect(serverConfig, connectTimeout)
+        val session = imapClient.openSession(serverConfig, connectTimeout)
+        open.set(session)
         try {
+            // Abandoned while it was still connecting: [open] was empty then, so nobody closed it.
+            currentCoroutineContext().ensureActive()
             val readTimeout = ImapBudget.guarded(
                 ImapBudget.remaining(deadline, System.currentTimeMillis()),
                 ImapBudget.STALL_READ_MS,
             )
-            session.withReadTimeout(readTimeout) { block(session) }
+            return session.withReadTimeout(readTimeout) { block(session) }
         } finally {
             runCatching { session.close() }
         }
@@ -831,7 +909,7 @@ class ImapMailService(
         uid: Long,
         section: String,
         encoding: String?,
-    ): ByteArray = onMailbox(credentials, mailboxId) { session, _ ->
+    ): ByteArray = onMailbox(credentials, mailboxId, lane = readerPool) { session, _ ->
         MimeParser.decodeBytes(session.fetchSection(uid, section), encoding)
     }
 
@@ -843,7 +921,7 @@ class ImapMailService(
 
     /** Raw RFC822 source of a message (caller parses out the body/attachments). */
     suspend fun fetchSource(credentials: AccountCredentials, mailboxId: String, uid: Long): String =
-        onMailbox(credentials, mailboxId) { session, _ -> session.fetchSource(uid) }
+        onMailbox(credentials, mailboxId, lane = readerPool) { session, _ -> session.fetchSource(uid) }
 
     private fun ImapMessage.toEntity(accountId: String, mailboxId: String): EmailEntity {
         val id = emailId(accountId, mailboxId, uid)
@@ -899,6 +977,14 @@ class ImapMailService(
     }
 
     companion object {
+        /** The default for how long a connection may sit unused before [dropIfDead] checks it. */
+        const val IDLE_PROBE_AFTER_MS = 30_000L
+
+        /** How long that check waits for its one-line answer. */
+        const val IDLE_PROBE_READ_MS = 5_000
+
+        private const val NANOS_PER_MS = 1_000_000L
+
         /**
          * Wall-clock budget for a whole-folder enumeration ([allUids]), reconnect included.
          *

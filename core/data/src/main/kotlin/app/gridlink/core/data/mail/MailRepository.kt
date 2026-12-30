@@ -2546,7 +2546,7 @@ class MailRepository(
         markRead = markRead,
         imap = imap,
         cachedLookup = { emailDao.emailsByIds(credentials.id, listOf(emailId)).firstOrNull()?.toEmail() },
-        markSeen = { setRead(credentials, emailId, seen = true) },
+        markSeen = { setRead(credentials, emailId, seen = true, whileReading = true) },
         onTooLarge = { rawChars, maxChars ->
             throw ContentTooLargeException(
                 "Message source is $rawChars characters, over the $maxChars parse limit.",
@@ -3014,13 +3014,29 @@ class MailRepository(
         }
     }
 
-    suspend fun setRead(credentials: AccountCredentials, emailId: String, seen: Boolean) {
+    /**
+     * [whileReading] is the mark an opening message makes. It goes over the reader's own IMAP
+     * connection, because the open waits for it: on the sync connection a message that had already
+     * been downloaded stayed on "Loading message..." until the running sync was done.
+     */
+    suspend fun setRead(
+        credentials: AccountCredentials,
+        emailId: String,
+        seen: Boolean,
+        whileReading: Boolean = false,
+    ) {
         markRecentlyMutated(credentials.id, emailId)
         // Capture before the change so we only move the folder counter on a real transition.
         val wasSeen = emailDao.seenOf(credentials.id, emailId)
         val mailboxId = emailDao.mailboxOf(credentials.id, emailId)
         if (credentials.protocol == MailProtocol.IMAP) {
-            imapTarget(emailId)?.let { (mb, uid) -> imap.setFlag(credentials, mb, uid, "\\Seen", seen) }
+            imapTarget(emailId)?.let { (mb, uid) ->
+                if (whileReading && seen) {
+                    imap.markSeen(credentials, mb, uid)
+                } else {
+                    imap.setFlag(credentials, mb, uid, "\\Seen", seen)
+                }
+            }
             emailDao.setSeen(credentials.id, emailId, seen)
             adjustFolderUnreadOnRead(credentials.id, mailboxId, wasSeen, seen)
             return
