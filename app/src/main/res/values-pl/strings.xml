@@ -457,7 +457,7 @@
     <string name="settings_account_move_bottom">Przenieś na dół</string>
     <string name="settings_account_open_settings">Ustawienia konta</string>
     <string name="settings_show_all_inboxes">Pokazuj „Wszystkie skrzynki odbiorcze” w menu</string>
-    <string name="settings_show_all_inboxes_summary">Jedna lista ze skrzynkami odbiorczymi wszystkich kont. Wyłącz, aby widzieć jedno konto naraz.</string>
+    <string name="settings_show_all_inboxes_summary">Jedna lista ze wszystkimi skrzynkami wybranymi poniżej.</string>
     <string name="inbox_all_inboxes_open">Otwórz Wszystkie skrzynki odbiorcze</string>
     <string name="inbox_all_inboxes_hide">Ukryj Wszystkie skrzynki odbiorcze</string>
     <string name="inbox_all_inboxes_actions">Opcje: Wszystkie skrzynki odbiorcze</string>
@@ -1774,4 +1774,35 @@
     <string name="gl_cal_guests_summary_declined">%1$d odrzucono</string>
     <string name="gl_cal_guests_summary_waiting">%1$d oczekuje</string>
     <string name="gl_cal_invite_reply_recorded">Zaktualizowano odpowiedź od %1$s w kalendarzu.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Sortuj pocztę</string>
+    <string name="gl_list_sort_hint">Zapamiętywane dla każdego folderu</string>
+    <string name="gl_list_sort_newest">Od najnowszych</string>
+    <string name="gl_list_sort_oldest">Od najstarszych</string>
+    <string name="gl_list_sort_sender">Nadawca, od A do Z</string>
+    <string name="gl_list_sort_starred">Najpierw z gwiazdką</string>
+    <string name="gl_list_sort_unread">Najpierw nieprzeczytane</string>
+    <string name="gl_list_sort_newest_short">Najnowsze</string>
+    <string name="gl_list_sort_oldest_short">Najstarsze</string>
+    <string name="gl_list_sort_sender_short">Nadawca</string>
+    <string name="gl_list_sort_rest">Cała reszta</string>
+    <string name="gl_list_filter_subject">Temat</string>
+    <string name="gl_list_filter_any_subject">Dowolny temat</string>
+    <string name="gl_list_filter_text">Tekst w wiadomości</string>
+    <string name="gl_list_filter_any_text">Dowolny tekst</string>
+    <string name="gl_list_filter_subject_chip">Temat: %1$s</string>
+    <string name="gl_list_filter_text_chip">Tekst: %1$s</string>
+    <string name="gl_thread_move_find">Znajdź folder</string>
+    <string name="gl_thread_move_recent">Ostatnie</string>
+    <string name="gl_thread_move_all">Wszystkie foldery</string>
+    <string name="gl_thread_move_none_found">Brak folderu o tej nazwie</string>
+    <string name="settings_included_accounts">Uwzględnione konta</string>
+    <string name="settings_included_last">Co najmniej jedno konto pozostaje włączone</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d folder</item>
+        <item quantity="few">%1$d foldery</item>
+        <item quantity="many">%1$d folderów</item>
+        <item quantity="other">%1$d folderu</item>
+    </plurals>
 </resources>

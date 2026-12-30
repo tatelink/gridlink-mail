@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Sposta in fondo</string>
     <string name="settings_account_open_settings">Impostazioni account</string>
     <string name="settings_show_all_inboxes">Mostra «Tutte le caselle di posta» nel menu</string>
-    <string name="settings_show_all_inboxes_summary">Un unico elenco con la posta in arrivo di ogni account. Disattiva per vedere un account alla volta.</string>
+    <string name="settings_show_all_inboxes_summary">Un unico elenco con tutte le caselle che scegli qui sotto.</string>
     <string name="inbox_all_inboxes_open">Apri Tutte le caselle di posta</string>
     <string name="inbox_all_inboxes_hide">Nascondi Tutte le caselle di posta</string>
     <string name="inbox_all_inboxes_actions">Opzioni di Tutte le caselle di posta</string>
@@ -1728,4 +1728,34 @@
     <string name="gl_cal_guests_summary_declined">%1$d rifiutati</string>
     <string name="gl_cal_guests_summary_waiting">%1$d in attesa</string>
     <string name="gl_cal_invite_reply_recorded">Risposta di %1$s aggiornata nel calendario.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Ordina la posta</string>
+    <string name="gl_list_sort_hint">Ricordato per ogni cartella</string>
+    <string name="gl_list_sort_newest">Prima i più recenti</string>
+    <string name="gl_list_sort_oldest">Prima i più vecchi</string>
+    <string name="gl_list_sort_sender">Mittente, dalla A alla Z</string>
+    <string name="gl_list_sort_starred">Prima gli speciali</string>
+    <string name="gl_list_sort_unread">Prima i non letti</string>
+    <string name="gl_list_sort_newest_short">Recenti</string>
+    <string name="gl_list_sort_oldest_short">Vecchi</string>
+    <string name="gl_list_sort_sender_short">Mittente</string>
+    <string name="gl_list_sort_rest">Tutto il resto</string>
+    <string name="gl_list_filter_subject">Oggetto</string>
+    <string name="gl_list_filter_any_subject">Qualsiasi oggetto</string>
+    <string name="gl_list_filter_text">Testo del messaggio</string>
+    <string name="gl_list_filter_any_text">Qualsiasi testo</string>
+    <string name="gl_list_filter_subject_chip">Oggetto: %1$s</string>
+    <string name="gl_list_filter_text_chip">Testo: %1$s</string>
+    <string name="gl_thread_move_find">Trova una cartella</string>
+    <string name="gl_thread_move_recent">Recenti</string>
+    <string name="gl_thread_move_all">Tutte le cartelle</string>
+    <string name="gl_thread_move_none_found">Nessuna cartella con questo nome</string>
+    <string name="settings_included_accounts">Account inclusi</string>
+    <string name="settings_included_last">Almeno un account resta attivo</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d cartella</item>
+        <item quantity="many">%1$d cartelle</item>
+        <item quantity="other">%1$d cartelle</item>
+    </plurals>
 </resources>

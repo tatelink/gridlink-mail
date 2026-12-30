@@ -33,6 +33,10 @@ import app.gridlink.core.data.mail.MailSearchResult
 import app.gridlink.core.data.mail.Mdn
 import app.gridlink.core.data.mail.ScopedInboxRow
 import app.gridlink.core.data.mail.matchesFilter
+import app.gridlink.core.data.settings.ALL_INBOXES_SORT_KEY
+import app.gridlink.core.data.settings.SortOrder
+import app.gridlink.core.data.settings.folderSortKey
+import app.gridlink.core.data.settings.mergedInboxAccounts
 import app.gridlink.core.data.text.attachmentMimeType
 import app.gridlink.core.jmap.ContentTooLargeException
 import app.gridlink.core.jmap.DownloadLimits
@@ -111,6 +115,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -365,10 +370,60 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * the stored preference is still true while the list has collapsed back to a single account. The
      * drawer must say what the list is doing, so it reads the same rule [inboxWindow] applies.
      */
-    val unified: StateFlow<Boolean> =
-        combine(settings.unifiedInbox, store.accountsFlow) { merged, accounts ->
-            merged && accounts.count { it.inboxId != null } > 1
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val unified: StateFlow<Boolean> by lazy {
+        mergedAccounts.map { it.isNotEmpty() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    }
+
+    /** What decides which inboxes the list shows, and in what order. */
+    private data class ListPrefs(
+        val merged: Boolean,
+        val excluded: Set<String>,
+        val sorts: Map<String, SortOrder>,
+    )
+
+    private val listPrefs: Flow<ListPrefs> =
+        combine(settings.unifiedInbox, settings.mergedInboxExcluded, settings.folderSorts, ::ListPrefs)
+
+    /**
+     * The accounts the list is merging right now, empty while it shows one account's inbox. The
+     * reader picks them in Settings > Accounts; see [mergedInboxAccounts].
+     */
+    val mergedAccounts: StateFlow<Set<String>> =
+        combine(listPrefs, store.accountsFlow) { prefs, accounts ->
+            if (!prefs.merged) {
+                emptySet()
+            } else {
+                mergedInboxAccounts(accounts.filter { it.inboxId != null }.map { it.id }, prefs.excluded).toSet()
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** [mergedAccounts] read once, off the store, for the calls that must not trust a stale value. */
+    private suspend fun mergedIds(): List<String> {
+        if (!settings.unifiedInbox.first()) return emptyList()
+        val usable = store.accounts().filter { it.inboxId != null }.map { it.id }
+        return mergedInboxAccounts(usable, settings.mergedInboxExcluded.first())
+    }
+
+    /** Put the inbox list in [order], and remember it for this inbox (or for "All inboxes"). */
+    fun sortInbox(order: SortOrder) {
+        val bound = accountId.value
+        viewModelScope.launch {
+            val key = if (mergedIds().isNotEmpty()) {
+                ALL_INBOXES_SORT_KEY
+            } else {
+                val inbox = bound?.let { store.account(it)?.inboxId } ?: return@launch
+                folderSortKey(bound, inbox)
+            }
+            settings.setFolderSort(key, order)
+        }
+    }
+
+    /** Put one folder's list in [order], and remember it for that folder alone. */
+    fun sortFolder(mailboxId: String, order: SortOrder) {
+        val bound = accountId.value ?: return
+        viewModelScope.launch { settings.setFolderSort(folderSortKey(bound, mailboxId), order) }
+    }
 
     /**
      * Merge every account's inbox into the list, or go back to the bound account's.
@@ -458,7 +513,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         val accountId: String,
         val mailboxId: String,
         val limit: Int,
-        val filter: MailFilter = MailFilter.none,
+        val sort: SortOrder,
     )
 
     /**
@@ -487,6 +542,9 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
          */
         val colors: Map<String, Int> = emptyMap(),
         val filter: MailFilter = MailFilter.none,
+        val sort: SortOrder = SortOrder.DATE_DESC,
+        /** The server is still being asked which messages hold [MailFilter.text]. */
+        val asking: Boolean = false,
     ) {
         /** The list is merging more than one account, so identity has to carry the account. */
         val unified: Boolean get() = accounts.isNotEmpty()
@@ -532,7 +590,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * this is what re-points the list at the mailbox the moment the first sync names it.
      */
     private val inboxWindow: Flow<InboxWindow?> =
-        combine(accountId, store.accountsFlow, filter, settings.unifiedInbox) { id, accounts, chips, merged ->
+        combine(accountId, store.accountsFlow, filter, listPrefs) { id, accounts, chips, prefs ->
             // Accounts with no inbox id are not "excluded", they are not answerable yet: the id
             // arrives with the first sync. Left in, they would contribute an empty scope and the
             // merged list would look like that account had no mail rather than no answer.
@@ -540,22 +598,72 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             // 🔴 One usable account collapses to the ordinary single-account window even with the
             // preference on, and that is the same rule the drawer row is hidden by. A merged list
             // over one account is the same list with an account marker repeated down every row,
-            // and its keys would be qualified for no reason.
-            if (merged && usable.size > 1) {
+            // and its keys would be qualified for no reason. One INCLUDED account out of several is
+            // different: that inbox need not be the bound account's, so its rows stay marked.
+            val included = mergedInboxAccounts(usable.map { it.id }, prefs.excluded)
+            if (prefs.merged && included.isNotEmpty()) {
+                val shown = usable.filter { it.id in included }
                 InboxWindow(
-                    scopes = usable.map { InboxScope(it.id, it.inboxId.orEmpty(), it.syncWindow.limit) },
-                    accounts = usable.associate { it.id to it.label() },
+                    scopes = shown.map { InboxScope(it.id, it.inboxId.orEmpty(), it.syncWindow.limit) },
+                    accounts = shown.associate { it.id to it.label() },
                     colors = resolveAccountColors(accounts.map { it.id to it.color }),
                     filter = chips,
+                    sort = prefs.sorts[ALL_INBOXES_SORT_KEY] ?: SortOrder.DATE_DESC,
                 )
             } else {
                 val account = usable.firstOrNull { it.id == id } ?: return@combine null
                 InboxWindow(
                     scopes = listOf(InboxScope(account.id, account.inboxId.orEmpty(), account.syncWindow.limit)),
                     filter = chips,
+                    sort = prefs.sorts[folderSortKey(account.id, account.inboxId.orEmpty())]
+                        ?: SortOrder.DATE_DESC,
                 )
             }
         }.distinctUntilChanged()
+
+    /**
+     * [inboxWindow], with the server's answer to "which of these messages hold this text" filled in
+     * once it arrives.
+     *
+     * The cache holds a preview line and not the message, so on its own the text filter would miss
+     * nearly everything it is asked for. The first emission is the preview's answer, at once and
+     * offline; the second adds what the server found. Not merged into [inboxWindow] itself, whose
+     * other reader (the unfolded threads) would ask the server the same thing a second time.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val answeredWindow: Flow<InboxWindow?> = inboxWindow.flatMapLatest { w ->
+        if (w == null || !w.filter.hasText) {
+            flowOf(w)
+        } else {
+            flow {
+                emit(w.copy(asking = true))
+                delay(SEARCH_DEBOUNCE_MS)
+                val asked = coroutineScope { w.scopes.map { async { it.withTextHits(w.filter) } }.awaitAll() }
+                emit(w.copy(scopes = asked))
+            }
+        }
+    }
+
+    /** This scope with the ids the server found, or as it was when the server cannot be asked. */
+    private suspend fun InboxScope.withTextHits(f: MailFilter): InboxScope {
+        val credentials = store.credentials(accountId) ?: return this
+        return try {
+            val hits = repo.searchFolder(credentials, mailboxId, SearchQuery(body = f.text.trim()), SEARCH_LIMIT)
+            copy(textIds = hits.emails.map { it.id })
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            Log.w(TAG, "text filter search failed", t)
+            this
+        }
+    }
+
+    /** One reading of the list, with the order it was read in: the headings depend on both. */
+    private data class ListRows(
+        val rows: List<GridlinkMailMapping.Row> = emptyList(),
+        val sort: SortOrder = SortOrder.DATE_DESC,
+        val asking: Boolean = false,
+    )
 
     /**
      * The list's rows, flat or collapsed by conversation.
@@ -570,22 +678,22 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * reads one shape. See [GridlinkMailMapping.Row].
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val rows: Flow<List<GridlinkMailMapping.Row>> =
-        combine(inboxWindow, settings.conversationView) { w, conversations -> w to conversations }
+    private val rows: Flow<ListRows> =
+        combine(answeredWindow, settings.conversationView) { w, conversations -> w to conversations }
             .distinctUntilChanged()
             .flatMapLatest { (w, conversations) ->
                 when {
-                    w == null -> flowOf(emptyList())
+                    w == null -> flowOf(ListRows())
                     // 🔴 Both branches go through the UNIFIED reads even with one account in the
                     // window, where they are the single-account queries plus a wrapper. One code
                     // path, so the ordinary inbox is the case that gets exercised every launch
                     // rather than a second implementation that only runs when two accounts are
                     // merged and is therefore the one nobody notices breaking.
-                    conversations -> repo.observeUnifiedThreadWindow(w.scopes, w.filter)
-                        .map { rows -> rows.map { it.asRow(w) } }
+                    conversations -> repo.observeUnifiedThreadWindow(w.scopes, w.filter, w.sort)
+                        .map { rows -> ListRows(rows.map { it.asRow(w) }, w.sort, w.asking) }
                         .onEach { primed.value = true }
-                    else -> repo.observeUnifiedWindow(w.scopes, w.filter)
-                        .map { rows -> rows.map { it.asRow(w) } }
+                    else -> repo.observeUnifiedWindow(w.scopes, w.filter, w.sort)
+                        .map { rows -> ListRows(rows.map { it.asRow(w) }, w.sort, w.asking) }
                         .onEach { primed.value = true }
                 }
             }
@@ -658,8 +766,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         ) { q, f, isOpen -> Triple(q, f, isOpen) }
             .distinctUntilChanged()
             .flatMapLatest { (q, f, isOpen) ->
-                val hasAddressFilter = isOpen && (f.hasFrom || f.hasTo)
-                if (q.text.isEmpty() && !hasAddressFilter) {
+                val hasTypedFilter = isOpen && f.hasTyped
+                if (q.text.isEmpty() && !hasTypedFilter) {
                     flowOf(null)
                 } else {
                     flow {
@@ -743,6 +851,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 text = q.text,
                 from = f.from.trim(),
                 recipient = f.to.trim(),
+                subject = f.subject.trim(),
+                body = f.text.trim(),
                 flagged = f.starred,
                 hasAttachment = f.hasAttachment,
             )
@@ -875,12 +985,58 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      * no comparison, no scheduling.
      */
     fun search(query: String, folderId: String? = null) {
-        searchAsk.value = SearchAsk(query, folderId)
+        val ask = SearchAsk(query, folderId)
+        // A new question is answered afresh, so what was done to the last answer is forgotten.
+        if (ask != searchAsk.value) searchEdits.value = SearchEdits()
+        searchAsk.value = ask
         if (query.isNotBlank()) {
             searchOpen.value = true
             startSearchIndexing()
         }
     }
+
+    /**
+     * What the reader has done to the answer on screen since it was asked for, by row key.
+     *
+     * An answer is a reading of the server at one moment and is never re-read, so without this a
+     * message archived from the results would sit there still, and a starred one would stay unstarred.
+     */
+    private data class SearchEdits(
+        val gone: Set<String> = emptySet(),
+        val unread: Map<String, Boolean> = emptyMap(),
+        val starred: Map<String, Boolean> = emptyMap(),
+    )
+
+    private val searchEdits = MutableStateFlow(SearchEdits())
+
+    private fun noteSearchEdit(ids: Set<String>, action: GridlinkMailAction) {
+        searchEdits.update { was ->
+            when (action) {
+                GridlinkMailAction.MARK_READ -> was.copy(unread = was.unread + ids.associateWith { false })
+                GridlinkMailAction.MARK_UNREAD -> was.copy(unread = was.unread + ids.associateWith { true })
+                GridlinkMailAction.STAR -> was.copy(starred = was.starred + ids.associateWith { true })
+                GridlinkMailAction.UNSTAR -> was.copy(starred = was.starred + ids.associateWith { false })
+                GridlinkMailAction.ARCHIVE,
+                GridlinkMailAction.DELETE,
+                GridlinkMailAction.MOVE,
+                GridlinkMailAction.SPAM,
+                GridlinkMailAction.UNSUBSCRIBE,
+                -> was.copy(gone = was.gone + ids)
+            }
+        }
+    }
+
+    private val editedSearch: Flow<GridlinkSearchContent?> =
+        combine(search, searchEdits) { found, edits ->
+            found?.copy(
+                results = found.results.filterNot { it.id in edits.gone }.map {
+                    it.copy(
+                        unread = edits.unread[it.id] ?: it.unread,
+                        starred = edits.starred[it.id] ?: it.starred,
+                    )
+                },
+            )
+        }
 
     /** Track whether the search pill is expanded, so `From` / `To` filters can search with blank text. */
     fun setSearchOpen(open: Boolean) {
@@ -1025,23 +1181,27 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 settings.bundleAutomated,
                 settings.blockRemoteImages,
             ) { allowed, bundling, blocking -> Triple(allowed, bundling, blocking) },
-            search,
+            editedSearch,
             draftEdit,
             threads,
         ) { (listRows, open, ready), (allowed, bundling, blocking), found, editing, unfolded ->
             val zone = ZoneId.systemDefault()
             val mapped = GridlinkMailMapping.map(
-                rows = listRows,
+                rows = listRows.rows,
                 labels = labels(),
                 zone = zone,
                 today = LocalDate.now(zone),
-                bundleAutomated = bundling,
+                // Any other order lists every message where it belongs. Robots held above it in a
+                // bundle would be the one part of the list that ignored what was asked for.
+                bundleAutomated = bundling && listRows.sort == SortOrder.DATE_DESC,
                 viewer = viewer(),
             )
             GridlinkMailContent(
                 humans = mapped.humans,
                 bundle = mapped.bundle,
-                loading = !ready,
+                // Asking the server with nothing to show yet is "not yet", never "no mail".
+                loading = !ready || (listRows.asking && listRows.rows.isEmpty()),
+                sort = listRows.sort,
                 open = open,
                 imageAllowlist = allowed,
                 blockRemoteImages = blocking,
@@ -1095,10 +1255,15 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     /** Account id + open mailbox + how much of it to hold. [Window] with a different mailbox in it. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val folderWindow: Flow<Window?> =
-        combine(accountId, openFolderId, store.accountsFlow) { id, folder, accounts ->
+        combine(accountId, openFolderId, store.accountsFlow, settings.folderSorts) { id, folder, accounts, sorts ->
             val account = accounts.firstOrNull { it.id == id } ?: return@combine null
             val mailboxId = folder ?: return@combine null
-            Window(account.id, mailboxId, account.syncWindow.limit)
+            Window(
+                accountId = account.id,
+                mailboxId = mailboxId,
+                limit = account.syncWindow.limit,
+                sort = sorts[folderSortKey(account.id, mailboxId)] ?: SortOrder.DATE_DESC,
+            )
         }.distinctUntilChanged()
 
     /**
@@ -1135,7 +1300,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 // 🔴 Unfiltered on purpose. The chips live above the INBOX list; the Folders tab
                 // draws no chips, so a filter applied here would narrow a list with nothing on
                 // screen to say it had been narrowed.
-                repo.observeMailboxWindow(w.accountId, w.mailboxId, w.limit, MailFilter.none),
+                repo.observeMailboxWindow(w.accountId, w.mailboxId, w.limit, MailFilter.none, w.sort),
                 folderFetched,
                 outgoingFolderIds,
                 folderFailed,
@@ -1147,6 +1312,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 val showRecipient = w.mailboxId in outgoing
                 GridlinkOpenFolder(
                     id = w.mailboxId,
+                    sort = w.sort,
                     messages = emails.map { email ->
                         // 🔴 The section is re-stated, and it has to be. [GridlinkMailMapping.message]
                         // marks anything from a no-reply address as AUTOMATED so the inbox can bundle
@@ -1170,6 +1336,12 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    /** Where mail was last moved to in this account, for the top of the Move sheet. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val recentMoves: Flow<List<String>> = accountId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else settings.recentMoveFolders(id)
+    }
+
     /**
      * Is a watched folder live on this account? See [GridlinkFolderContent.watchIsInstant].
      *
@@ -1183,12 +1355,19 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
 
     /** The Folders tab, as [app.gridlink.ui.gridlink.GridlinkRoot] takes it. */
     val folders: StateFlow<GridlinkFolderContent> =
-        combine(folderTree, folderPrimed, folderMail, watchIsInstant) { tree, ready, open, instant ->
+        combine(
+            folderTree,
+            folderPrimed,
+            folderMail,
+            watchIsInstant,
+            recentMoves,
+        ) { tree, ready, open, instant, recent ->
             GridlinkFolderContent(
                 tree = tree,
                 loading = !ready,
                 open = open,
                 watchIsInstant = instant,
+                recentMoves = recent,
             )
         }.stateIn(
             scope = viewModelScope,
@@ -1581,9 +1760,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
 
     /** Whether automatic launch / account-switch sync has at least one non-Manual account to fetch. */
     suspend fun shouldAutoSync(): Boolean {
-        val merged = settings.unifiedInbox.first()
-        val ids = store.accounts().filter { it.inboxId != null }.map { it.id }
-        return if (!merged || ids.size < 2) {
+        val ids = mergedIds()
+        return if (ids.isEmpty()) {
             !isManualDelivery(accountId.value)
         } else {
             ids.any { !isManualDelivery(it) }
@@ -2866,12 +3044,19 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
      */
     fun act(ids: Set<String>, action: GridlinkMailAction) {
         if (ids.isEmpty()) return
-        if (action == GridlinkMailAction.DELETE) return delete(routed(ids))
+        noteSearchEdit(ids, action)
+        if (action == GridlinkMailAction.DELETE) {
+            deletedKeys = ids
+            return delete(routed(ids))
+        }
         routed(ids).forEach { (credentials, targets) -> act(credentials, targets, action) }
     }
 
     /** What the last delete moved, per account, until it is undone or the time to ask runs out. */
     private var deleted: List<Pair<AccountCredentials, List<MailRepository.RestoreTarget>>> = emptyList()
+
+    /** The row keys of the last delete, so its undo also puts them back among search results. */
+    private var deletedKeys: Set<String> = emptySet()
     private val undoDelete = MutableStateFlow<GridlinkUndoDelete?>(null)
     private var deleteNonce = 0
 
@@ -2909,6 +3094,8 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
     /** Bring the last delete back to the folders it came from, saying so if any of it would not come. */
     fun undoLastDelete() {
         val groups = deleted
+        val keys = deletedKeys
+        searchEdits.update { it.copy(gone = it.gone - keys) }
         forgetDelete()
         viewModelScope.launch {
             val stuck = groups.sumOf { (credentials, targets) ->
@@ -3003,8 +3190,10 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
         if (ids.isEmpty() || mailboxId.isEmpty()) return
         val groups = routed(ids)
         if (groups.isEmpty()) return
+        noteSearchEdit(ids, GridlinkMailAction.MOVE)
         val home = accountId.value
         viewModelScope.launch {
+            home?.let { settings.addRecentMoveFolder(it, mailboxId) }
             // The folder the user tapped, read once, so the other accounts have something to match
             // against. Null when the tree has not answered, which skips the cross-account leg
             // entirely rather than guessing.
@@ -3027,7 +3216,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                         Log.w(TAG, "no counterpart for ${template?.name} in ${credentials.id}")
                         return@forEach
                     }
-                    repo.moveAllToMailbox(credentials, targets, destination)
+                    repo.moveAllToMailbox(
+                        credentials,
+                        repo.notYetIn(credentials, targets, destination),
+                        destination,
+                    )
                     // The mail is no longer where its notification says it is, and the tap intent
                     // carries the OLD mailbox id. See [dismissNotifications].
                     dismissNotifications(credentials, targets)

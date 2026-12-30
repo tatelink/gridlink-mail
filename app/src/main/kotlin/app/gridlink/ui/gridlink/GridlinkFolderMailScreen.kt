@@ -1,10 +1,14 @@
 package app.gridlink.ui.gridlink
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,6 +28,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkSpacing
 import app.gridlink.ui.theme.GridlinkTheme
@@ -160,6 +167,10 @@ fun GridlinkFolderMailScreen(
     currentId: String? = null,
     /** An open message is drawn over this list. See [GridlinkSearchPill]. */
     covered: Boolean = false,
+    /** A new order was picked for this folder, or null when nothing can carry that out. */
+    onSort: ((SortOrder) -> Unit)? = null,
+    /** File several search results at once, by their row keys: the caller asks where to. */
+    onMoveMessages: ((ids: Set<String>, inFolder: Boolean) -> Unit)? = null,
 ) {
     val chrome = LocalGridlinkChrome.current
     val scope = rememberCoroutineScope()
@@ -199,6 +210,26 @@ fun GridlinkFolderMailScreen(
     LaunchedEffect(folder.id) {
         if (activeQuery.isNotEmpty()) onSearchQuery?.invoke(searchQuery, folder.id.takeIf { searchHere })
     }
+
+    // Ticked search results. The folder's own list has no selection: its long press opens the menu.
+    var picked by rememberSaveable(folder.id, stateSaver = GridlinkPickedSaver) { mutableStateOf(emptySet<String>()) }
+    var moreOpen by remember(folder.id) { mutableStateOf(false) }
+    val searching = onSearchQuery != null && activeQuery.isNotEmpty()
+    val selecting = searching && picked.isNotEmpty()
+    val results = search?.results.orEmpty()
+    BackHandler(enabled = selecting) { picked = emptySet() }
+
+    fun applyToPicked(action: GridlinkSelectionAction) {
+        val ids = picked
+        if (ids.isEmpty()) return
+        when (action) {
+            GridlinkSelectionAction.MORE -> moreOpen = true
+            GridlinkSelectionAction.MOVE -> onMoveMessages?.invoke(ids, searchHere)
+            else -> onMailAction?.invoke(ids, action.gridlinkMailAction())
+        }
+        if (action != GridlinkSelectionAction.MORE) picked = emptySet()
+    }
+
     val loading = mail != null && (current == null || current.loading)
 
     // Keyed on the id rather than the folder, so renaming the open mailbox retitles the panel without
@@ -206,7 +237,9 @@ fun GridlinkFolderMailScreen(
     val sections = remember(folder.id, current, acted) {
         (current?.messages ?: GridlinkSampleFolders.messagesIn(folder.id))
             .filterNot { it.id in acted }
-            .groupBy { it.gridlinkFolderSection() }
+            .let { rows ->
+                gridlinkMailGroups(rows, current?.sort ?: SortOrder.DATE_DESC) { it.gridlinkFolderSection() }
+            }
     }
 
     // The Empty control, hoisted out of the frame because both frames want it in the same place
@@ -265,6 +298,7 @@ fun GridlinkFolderMailScreen(
         } else {
             val listState = rememberLazyListState()
             GridlinkStayAtTop(listState, current?.messages)
+            GridlinkTopOnSort(listState, current?.sort ?: SortOrder.DATE_DESC)
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -272,46 +306,41 @@ fun GridlinkFolderMailScreen(
                     .gridlinkEdgeFade(),
                 flingBehavior = rememberGridlinkFlingBehavior(),
                 contentPadding = PaddingValues(
-                    top = GridlinkDimens.listFade,
+                    top = if (onSort != null) GridlinkSpacing.s12 else GridlinkDimens.listFade,
                     bottom = GridlinkDimens.listFade,
                 ),
             ) {
-                // ⚠️ Driven by the enum's own order rather than by the map's, so the headings run TODAY,
-                // YESTERDAY, EARLIER whatever order the messages happened to be filed in. AUTOMATED is
-                // filtered out on principle as well as in practice: `gridlinkFolderSection` never returns
-                // it, and this says why rather than relying on the reader to go and check.
-                GridlinkSection.entries
-                    .filter { it != GridlinkSection.AUTOMATED }
-                    .forEach { section ->
-                        val inSection = sections[section].orEmpty()
-                        if (inSection.isEmpty()) return@forEach
-
-                        item(key = "label-${section.name}") {
-                            GridlinkSectionLabel(stringResource(section.title))
-                        }
-                        items(items = inSection, key = { it.id }) { message ->
-                            Column {
-                                GridlinkMessageRow(
-                                    message = message,
-                                    onClick = { onOpenMessage(message) },
-                                    current = message.id == currentId,
-                                    // 🔴 Null when nothing can carry an action out, so the gesture does
-                                    // not respond at all rather than opening a sheet of dead rows.
-                                    onLongClick = if (onMailAction != null) {
-                                        { actionOn = message }
-                                    } else {
-                                        null
-                                    },
-                                    tagDefinitions = tagDefinitions,
-                                )
-                                GridlinkRowDivider(startInset = GridlinkSpacing.rowHorizontal)
-                            }
+                // By date these are TODAY, YESTERDAY and EARLIER, never AUTOMATED: `gridlinkFolderSection`
+                // does not return it, because a folder's mail is not split that way.
+                sections.forEach { section ->
+                    item(key = "label-${section.key}") { GridlinkGroupLabel(section) }
+                    items(items = section.rows, key = { it.id }) { message ->
+                        Column {
+                            GridlinkMessageRow(
+                                message = message,
+                                onClick = { onOpenMessage(message) },
+                                current = message.id == currentId,
+                                // 🔴 Null when nothing can carry an action out, so the gesture does
+                                // not respond at all rather than opening a sheet of dead rows.
+                                onLongClick = if (onMailAction != null) {
+                                    { actionOn = message }
+                                } else {
+                                    null
+                                },
+                                tagDefinitions = tagDefinitions,
+                            )
+                            GridlinkRowDivider(startInset = GridlinkSpacing.rowHorizontal)
                         }
                     }
+                }
             }
         }
     }
 
+    // As in the inbox: the pill steps aside while results are ticked, and comes back without the
+    // keyboard it would otherwise raise over them.
+    var resumingSearch by remember(folder.id) { mutableStateOf(false) }
+    LaunchedEffect(selecting, searchOpen) { resumingSearch = selecting && searchOpen }
     val searchPill: (@Composable () -> Unit)? = onSearchQuery?.let { report ->
         {
             // Keyed so another mailbox opens with its pill folded.
@@ -327,6 +356,8 @@ fun GridlinkFolderMailScreen(
                         // The next search starts in this folder again.
                         if (!it) searchHere = true
                     },
+                    initiallyExpanded = searchOpen,
+                    focusOnOpen = !resumingSearch,
                     covered = covered,
                     placeholder = if (searchHere) {
                         stringResource(R.string.gl_list_search_in, folder.name)
@@ -344,10 +375,19 @@ fun GridlinkFolderMailScreen(
         onSelectDestination = onSelectDestination,
         onCompose = onCompose,
         sidePane = sidePane,
+        selecting = selecting,
+        onSelectionAction = { applyToPicked(it) },
+        onClearSelection = { picked = emptySet() },
         // Beside the name, which is where Tate asked for it and also the only place it reads
         // correctly. The nav pill is the row of places you can go; this is a thing you do to the
         // FOLDER, and the folder is what the chrome row's title names.
-        trailing = if (searchPill == null) {
+        trailing = if (selecting) {
+            {
+                val all = results.mapTo(mutableSetOf()) { it.id }
+                val every = picked.containsAll(all)
+                GridlinkSelectAllButton(all = every, onClick = { picked = if (every) emptySet() else all })
+            }
+        } else if (searchPill == null) {
             emptyAction
         } else {
             {
@@ -364,7 +404,7 @@ fun GridlinkFolderMailScreen(
         header = {
             GridlinkHeader(
                 // The inbox's rule: an open pill leaves the name one letter and a "…", so it goes.
-                modifier = Modifier.graphicsLayer { alpha = if (searchOpen) 0f else 1f },
+                modifier = Modifier.graphicsLayer { alpha = if (searchOpen && !selecting) 0f else 1f },
                 title = folder.name,
                 fitTitle = true,
                 unread = folder.unread,
@@ -372,10 +412,11 @@ fun GridlinkFolderMailScreen(
                 // mailbox nothing has fully fetched is a fraction of what is really there, so a
                 // number under the name would be the app being precise about a figure it made up.
                 subline = null,
+                selectedCount = if (selecting) picked.size else 0,
             )
         },
     ) {
-        if (onSearchQuery != null && activeQuery.isNotEmpty()) {
+        if (onSearchQuery != null && searching) {
             GridlinkSearchResults(
                 query = activeQuery,
                 search = search,
@@ -386,7 +427,24 @@ fun GridlinkFolderMailScreen(
                     onSearchQuery(searchQuery, folder.id.takeIf { here })
                 },
                 onOpenMessage = onOpenMessage,
+                selectedIds = picked,
+                onSelectedIdsChange = if (onMailAction != null) ({ picked = it }) else null,
             )
+        } else if (onSort != null && mail != null) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(GridlinkSpacing.s8),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    GridlinkSortButton(
+                        sort = current?.sort ?: SortOrder.DATE_DESC,
+                        onSort = onSort,
+                        bySender = folder.role != GridlinkFolderRole.SENT && folder.role != GridlinkFolderRole.DRAFTS,
+                    )
+                }
+                GridlinkRowDivider(startInset = 0.dp)
+                Box(Modifier.weight(1f)) { body() }
+            }
         } else {
             body()
         }
@@ -429,6 +487,18 @@ fun GridlinkFolderMailScreen(
     // ⚠️ The body states no count. The list holds what has been cached, which on a mailbox nothing
     // has ever fully fetched is a fraction of what is really there, and "Delete 12 messages?" over a
     // folder holding four hundred is the app being precise about a number it made up.
+    if (moreOpen && selecting) {
+        GridlinkSelectionMoreSheet(
+            count = picked.size,
+            allStarred = results.filter { it.id in picked }.let { on -> on.isNotEmpty() && on.all { it.starred } },
+            onDismiss = { moreOpen = false },
+            onAction = { action ->
+                moreOpen = false
+                applyToPicked(action)
+            },
+        )
+    }
+
     if (confirmingEmpty && onEmpty != null) {
         GridlinkDialog(
             title = stringResource(R.string.gl_thread_folder_empty_title, folder.name),
@@ -550,4 +620,20 @@ private fun GridlinkMessageActionSheet(
         )
         GridlinkSheetFooterSpace()
     }
+}
+
+/** Ticked row keys across process death; a set is not something a bundle holds by itself. */
+private val GridlinkPickedSaver: Saver<Set<String>, Any> =
+    listSaver(save = { it.toList() }, restore = { it.toSet() })
+
+/** The mail action a toolbar pick stands for. Move and More are questions, not actions. */
+private fun GridlinkSelectionAction.gridlinkMailAction(): GridlinkMailAction = when (this) {
+    GridlinkSelectionAction.ARCHIVE -> GridlinkMailAction.ARCHIVE
+    GridlinkSelectionAction.DELETE -> GridlinkMailAction.DELETE
+    GridlinkSelectionAction.SPAM -> GridlinkMailAction.SPAM
+    GridlinkSelectionAction.STAR -> GridlinkMailAction.STAR
+    GridlinkSelectionAction.UNSTAR -> GridlinkMailAction.UNSTAR
+    GridlinkSelectionAction.MARK_READ -> GridlinkMailAction.MARK_READ
+    GridlinkSelectionAction.MARK_UNREAD -> GridlinkMailAction.MARK_UNREAD
+    GridlinkSelectionAction.MOVE, GridlinkSelectionAction.MORE -> error("$this files nothing by itself")
 }

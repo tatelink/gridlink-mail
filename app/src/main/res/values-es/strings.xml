@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Mover al final</string>
     <string name="settings_account_open_settings">Ajustes de la cuenta</string>
     <string name="settings_show_all_inboxes">Mostrar «Todas las bandejas de entrada» en el menú</string>
-    <string name="settings_show_all_inboxes_summary">Una lista con la bandeja de entrada de cada cuenta. Desactívalo para ver una cuenta a la vez.</string>
+    <string name="settings_show_all_inboxes_summary">Una lista con todas las bandejas de entrada que elijas abajo.</string>
     <string name="inbox_all_inboxes_open">Abrir Todas las bandejas de entrada</string>
     <string name="inbox_all_inboxes_hide">Ocultar Todas las bandejas de entrada</string>
     <string name="inbox_all_inboxes_actions">Opciones de Todas las bandejas de entrada</string>
@@ -1728,4 +1728,34 @@
     <string name="gl_cal_guests_summary_declined">%1$d rechazaron</string>
     <string name="gl_cal_guests_summary_waiting">%1$d pendientes</string>
     <string name="gl_cal_invite_reply_recorded">Respuesta de %1$s actualizada en tu calendario.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Ordenar correo</string>
+    <string name="gl_list_sort_hint">Se recuerda para cada carpeta</string>
+    <string name="gl_list_sort_newest">Más recientes primero</string>
+    <string name="gl_list_sort_oldest">Más antiguos primero</string>
+    <string name="gl_list_sort_sender">Remitente, de la A a la Z</string>
+    <string name="gl_list_sort_starred">Destacados primero</string>
+    <string name="gl_list_sort_unread">No leídos primero</string>
+    <string name="gl_list_sort_newest_short">Recientes</string>
+    <string name="gl_list_sort_oldest_short">Antiguos</string>
+    <string name="gl_list_sort_sender_short">Remitente</string>
+    <string name="gl_list_sort_rest">Todo lo demás</string>
+    <string name="gl_list_filter_subject">Asunto</string>
+    <string name="gl_list_filter_any_subject">Cualquier asunto</string>
+    <string name="gl_list_filter_text">Texto del mensaje</string>
+    <string name="gl_list_filter_any_text">Cualquier texto</string>
+    <string name="gl_list_filter_subject_chip">Asunto: %1$s</string>
+    <string name="gl_list_filter_text_chip">Texto: %1$s</string>
+    <string name="gl_thread_move_find">Buscar una carpeta</string>
+    <string name="gl_thread_move_recent">Recientes</string>
+    <string name="gl_thread_move_all">Todas las carpetas</string>
+    <string name="gl_thread_move_none_found">Ninguna carpeta con ese nombre</string>
+    <string name="settings_included_accounts">Cuentas incluidas</string>
+    <string name="settings_included_last">Al menos una cuenta queda activada</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d carpeta</item>
+        <item quantity="many">%1$d carpetas</item>
+        <item quantity="other">%1$d carpetas</item>
+    </plurals>
 </resources>

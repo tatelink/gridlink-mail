@@ -1,43 +1,82 @@
 package app.gridlink.ui.gridlink
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.gridlink.R
+import app.gridlink.ui.theme.GridlinkDimens
+import app.gridlink.ui.theme.GridlinkMotion
+import app.gridlink.ui.theme.GridlinkRadii
 import app.gridlink.ui.theme.GridlinkSpacing
+import app.gridlink.ui.theme.GridlinkTheme
+import app.gridlink.ui.theme.GridlinkType
 
 /**
  * Where the selected messages are going: the account's own mailboxes, as a sheet.
  *
- * ## Why this exists at all
- * Move was the one selection action with nowhere to go. The toolbar reported it, the rows animated
- * out, and the view model logged that it had deliberately done nothing — which was the honest
- * behaviour while there was no picker, and is a bug the moment anyone believes the animation. This
- * is the missing half: nothing leaves the inbox until a folder has been chosen.
+ * 🔴 It never picks a mailbox on the user's behalf. There is no preselected row and no confirm
+ * button that would act on one. Move is the only action in the toolbar whose target is not implied
+ * by its name, so the tap on the folder IS the confirmation, and the way to not move anything is to
+ * dismiss. The recent folders are a shortcut to the same tap, never a default.
  *
- * 🔴 It never picks a mailbox on the user's behalf, and it never guesses one from context. There is
- * no default row, no "most recent folder", no confirm button that acts on a preselection. Move is
- * the only action in the toolbar whose target is not implied by its name, so the tap on the folder
- * IS the confirmation, and the way to not move anything is to dismiss.
+ * ## Closed branches, and why they hide nothing
+ * Until 2.1.17 every folder at every depth was listed open, because a branch you have to open is one
+ * more thing between you and a folder you already know the name of. On an account with sixty folders
+ * that made the one you wanted a long scroll away (support, 12-28-2026). So the tree starts closed,
+ * the folders used last sit above it, and typing finds a folder wherever it is, closed branch or not.
  *
- * ## Fully expanded, and not a tree you navigate
- * [GridlinkFolderScreen] draws chevrons, expansion state and nesting rules, because there you are
- * looking for one mailbox among many and the tree is the thing you are working on. Here the tree is
- * a list of destinations: every folder at every depth is shown at once, indented but not
- * collapsible. Nesting you have to open to see through is one more thing between the user and the
- * folder they already know the name of, and a picker that hides rows behind a chevron will
- * eventually hide the one somebody is looking for.
+ * ## The card never changes height
+ * Opening a branch or typing changes what is IN the list and never the size of the card, so Cancel
+ * and the search box stay where the thumb left them.
  *
  * ## What is refused, and why it is shown refused rather than hidden
  * A folder that cannot receive these messages is drawn as an explanation ([GridlinkSheetAction] with
@@ -66,57 +105,48 @@ fun GridlinkMovePicker(
     modifier: Modifier = Modifier,
     /** The mailbox they are in now, drawn refused. Null when the caller cannot say. */
     excludeId: String? = null,
+    /** The folders mail was last moved to, newest first. */
+    recentIds: List<String> = emptyList(),
 ) {
-    GridlinkCenterSheet(onDismiss = onDismiss, modifier = modifier) {
+    var typed by rememberSaveable { mutableStateOf("") }
+    var open by remember { mutableStateOf(emptySet<String>()) }
+    val query = typed.trim()
+    val scroll = rememberScrollState()
+    LaunchedEffect(query) { scroll.scrollTo(0) }
+
+    GridlinkCenterSheet(onDismiss = onDismiss, modifier = modifier.height(PICKER_HEIGHT)) {
         GridlinkSheetHeading(
             title = pluralStringResource(R.plurals.gl_thread_move_messages, count, count),
             icon = Icons.Outlined.DriveFileMove,
             subline = stringResource(R.string.gl_thread_move_choose_folder),
         )
         GridlinkSheetDivider()
-        // 🔴 Bounded and scrollable. A real account's tree runs to twenty-odd mailboxes and the sheet
-        // is a card in the middle of the screen, not a screen: unbounded, the last folders would be
-        // laid out past the bottom edge with nothing to say so, which is the failure mode that is
-        // invisible on the six-folder sample this was built against.
-        Column(
-            modifier = Modifier
-                .heightIn(max = PICKER_MAX_HEIGHT)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            val rows = gridlinkMoveTargets(tree)
-            if (rows.isEmpty()) {
-                // Not an empty card. A mailbox with nowhere to move mail to is a real state (an
-                // account whose only folders are the ones refused above), and silence there reads as
-                // the sheet having failed to load its own contents.
-                GridlinkSheetAction(
+        GridlinkMoveSearch(typed = typed, onTyped = { typed = it })
+        Column(modifier = Modifier.weight(1f).verticalScroll(scroll)) {
+            when {
+                tree.isEmpty() -> GridlinkSheetAction(
+                    // Not an empty card. A mailbox with nowhere to move mail to is a real state, and
+                    // silence there reads as the sheet having failed to load its own contents.
                     label = stringResource(R.string.gl_thread_move_no_folders),
                     icon = Icons.Outlined.DriveFileMove,
                     onClick = null,
                     subline = stringResource(R.string.gl_thread_move_no_folders_subline),
                 )
-            }
-            rows.forEach { row ->
-                val refused = when {
-                    row.folder.id == excludeId -> stringResource(R.string.gl_thread_move_already_here)
-                    row.folder.role == GridlinkFolderRole.DRAFTS ->
-                        stringResource(R.string.gl_thread_move_drafts_refused)
-                    else -> null
-                }
-                GridlinkSheetAction(
-                    label = row.folder.name,
-                    icon = row.folder.role.icon(),
-                    // Refused rows keep their seat and lose their tap. See this file's KDoc.
-                    onClick = if (refused == null) {
-                        { onPick(row.folder) }
-                    } else {
-                        null
-                    },
-                    subline = refused,
-                    // Indent only, no nesting rules. The rules in the folder tree describe a
-                    // structure you are editing; here they would be decoration on a list of names.
-                    modifier = Modifier.padding(
-                        start = GridlinkSpacing.folderIndentPerLevel * row.depth,
-                    ),
+
+                query.isEmpty() -> GridlinkMoveTree(
+                    tree = tree,
+                    recent = gridlinkMoveRecent(tree, recentIds, excludeId),
+                    excludeId = excludeId,
+                    open = open,
+                    onToggle = { id -> open = if (id in open) open - id else open + id },
+                    onPick = onPick,
+                )
+
+                else -> GridlinkMoveFound(
+                    found = gridlinkMoveMatches(tree, query),
+                    query = query,
+                    excludeId = excludeId,
+                    onPick = onPick,
                 )
             }
         }
@@ -135,8 +165,256 @@ fun GridlinkMovePicker(
     }
 }
 
-/** How tall the folder list may get before it scrolls inside the card. About seven rows. */
-private val PICKER_MAX_HEIGHT: Dp = 320.dp
+/** What the sheet lists before anything is typed: the last folders used, then the tree. */
+@Composable
+private fun GridlinkMoveTree(
+    tree: List<GridlinkFolder>,
+    recent: List<GridlinkMoveMatch>,
+    excludeId: String?,
+    open: Set<String>,
+    onToggle: (String) -> Unit,
+    onPick: (GridlinkFolder) -> Unit,
+) {
+    if (recent.isNotEmpty()) {
+        GridlinkSectionLabel(stringResource(R.string.gl_thread_move_recent))
+        recent.forEach { match ->
+            GridlinkMoveRow(
+                name = AnnotatedString(match.folder.name),
+                icon = Icons.Outlined.Schedule,
+                subline = match.path.ifEmpty { null },
+                onClick = { onPick(match.folder) },
+            )
+        }
+        GridlinkSectionLabel(stringResource(R.string.gl_thread_move_all))
+    }
+    gridlinkMoveTargets(tree, open).forEach { row ->
+        key(row.folder.id) {
+            val refused = gridlinkMoveRefusal(row.folder, excludeId)
+            GridlinkMoveRow(
+                name = AnnotatedString(row.folder.name),
+                icon = row.folder.role.icon(),
+                subline = refused,
+                // Refused rows keep their seat and lose their tap. See this file's KDoc.
+                onClick = if (refused == null) ({ onPick(row.folder) }) else null,
+                depth = row.depth,
+                branchOpen = if (row.folder.children.isEmpty()) null else row.folder.id in open,
+                onToggle = { onToggle(row.folder.id) },
+            )
+        }
+    }
+}
+
+/** Every folder whose name holds [query], wherever it sits, each saying where that is. */
+@Composable
+private fun GridlinkMoveFound(
+    found: List<GridlinkMoveMatch>,
+    query: String,
+    excludeId: String?,
+    onPick: (GridlinkFolder) -> Unit,
+) {
+    if (found.isEmpty()) {
+        GridlinkSheetAction(
+            label = stringResource(R.string.gl_thread_move_none_found),
+            icon = Icons.Outlined.SearchOff,
+            onClick = null,
+        )
+        return
+    }
+    GridlinkSectionLabel(pluralStringResource(R.plurals.gl_thread_move_found, found.size, found.size))
+    val lit = SpanStyle(background = GridlinkTheme.colors.accent.copy(alpha = MATCH_FILL))
+    found.forEach { match ->
+        key(match.folder.id) {
+            val refused = gridlinkMoveRefusal(match.folder, excludeId)
+            val at = match.folder.name.indexOf(query, ignoreCase = true)
+            GridlinkMoveRow(
+                name = buildAnnotatedString {
+                    append(match.folder.name.substring(0, at))
+                    withStyle(lit) { append(match.folder.name.substring(at, at + query.length)) }
+                    append(match.folder.name.substring(at + query.length))
+                },
+                icon = match.folder.role.icon(),
+                subline = refused ?: match.path.ifEmpty { null },
+                onClick = if (refused == null) ({ onPick(match.folder) }) else null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GridlinkMoveRow(
+    name: AnnotatedString,
+    icon: ImageVector,
+    subline: String?,
+    onClick: (() -> Unit)?,
+    depth: Int = 0,
+    /** Whether this folder's own folders are listed under it, or null when it has none. */
+    branchOpen: Boolean? = null,
+    onToggle: () -> Unit = {},
+) {
+    val colors = GridlinkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .heightIn(min = ROW_MIN_HEIGHT)
+            .padding(start = GridlinkSpacing.chrome + GridlinkSpacing.folderIndentPerLevel * depth)
+            .padding(end = GridlinkSpacing.s8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(ROW_ICON),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = GridlinkSpacing.s16)) {
+            Text(
+                text = name,
+                style = GridlinkType.senderName,
+                color = if (onClick != null) colors.textPrimary else colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subline != null) {
+                Text(
+                    text = subline,
+                    style = GridlinkType.metadata,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (branchOpen != null) {
+            // Its own target, as in the folder tree: the row moves the mail, the arrow only looks.
+            val turn by animateFloatAsState(
+                targetValue = if (branchOpen) 0f else -90f,
+                animationSpec = GridlinkMotion.standard(),
+                label = "moveBranch",
+            )
+            Box(
+                modifier = Modifier
+                    .size(ARROW_TARGET)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = stringResource(
+                        if (branchOpen) R.string.gl_thread_folder_collapse else R.string.gl_thread_folder_expand,
+                    ) + " " + name.text,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(ROW_ICON).rotate(turn),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GridlinkMoveSearch(typed: String, onTyped: (String) -> Unit) {
+    val colors = GridlinkTheme.colors
+    val shape = RoundedCornerShape(GridlinkRadii.pill)
+    Row(
+        modifier = Modifier
+            .padding(horizontal = GridlinkSpacing.s16)
+            .padding(top = GridlinkSpacing.s12)
+            .fillMaxWidth()
+            .height(SEARCH_HEIGHT)
+            .background(colors.surface, shape)
+            .border(GridlinkDimens.hairline, colors.surfaceBorder, shape)
+            .padding(start = GridlinkSpacing.s16, end = GridlinkSpacing.s8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(SEARCH_ICON),
+        )
+        BasicTextField(
+            value = typed,
+            onValueChange = onTyped,
+            singleLine = true,
+            textStyle = GridlinkType.senderName.copy(color = colors.textPrimary),
+            cursorBrush = SolidColor(colors.accent),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            modifier = Modifier.weight(1f).padding(horizontal = GridlinkSpacing.s12),
+            decorationBox = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (typed.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.gl_thread_move_find),
+                            style = GridlinkType.senderName,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    field()
+                }
+            },
+        )
+        if (typed.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(ARROW_TARGET)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onTyped("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.inbox_close_search),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(SEARCH_ICON),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun gridlinkMoveRefusal(folder: GridlinkFolder, excludeId: String?): String? = when {
+    folder.id == excludeId -> stringResource(R.string.gl_thread_move_already_here)
+    folder.role == GridlinkFolderRole.DRAFTS -> stringResource(R.string.gl_thread_move_drafts_refused)
+    else -> null
+}
+
+/** The whole card, on a screen that has the room; a keyboard or a small phone makes it shorter. */
+private val PICKER_HEIGHT: Dp = 600.dp
+private val ROW_MIN_HEIGHT = 48.dp
+private val ROW_ICON = 20.dp
+private val ARROW_TARGET = 40.dp
+private val SEARCH_HEIGHT = 44.dp
+private val SEARCH_ICON = 18.dp
+private const val MATCH_FILL = 0.28f
+private const val RECENT_SHOWN = 3
+
+/** A folder named out of its place in the tree, with [path] saying where that place is. */
+data class GridlinkMoveMatch(val folder: GridlinkFolder, val path: String)
+
+/** Every folder whose name holds [query], in tree order, inside closed branches included. */
+fun gridlinkMoveMatches(
+    folders: List<GridlinkFolder>,
+    query: String,
+    path: String = "",
+): List<GridlinkMoveMatch> = folders.flatMap { folder ->
+    val here = listOf(GridlinkMoveMatch(folder, path)).filter { folder.name.contains(query, ignoreCase = true) }
+    here + gridlinkMoveMatches(folder.children, query, if (path.isEmpty()) folder.name else "$path / ${folder.name}")
+}
+
+/** [recentIds] as rows, without the ones that are gone from the account or could not take the mail. */
+fun gridlinkMoveRecent(
+    folders: List<GridlinkFolder>,
+    recentIds: List<String>,
+    excludeId: String?,
+): List<GridlinkMoveMatch> {
+    val all = gridlinkMoveMatches(folders, "").associateBy { it.folder.id }
+    return recentIds.mapNotNull { all[it] }
+        .filter { it.folder.id != excludeId && it.folder.role != GridlinkFolderRole.DRAFTS }
+        .take(RECENT_SHOWN)
+}
 
 /** One destination row: the folder, and how deep in the tree it sits. */
 data class GridlinkMoveTarget(val folder: GridlinkFolder, val depth: Int)
@@ -148,13 +426,16 @@ data class GridlinkMoveTarget(val folder: GridlinkFolder, val depth: Int)
  * drawn refused but their children are ordinary user folders, and a subfolder of Inbox is a perfectly
  * good place to move mail to. Skipping the branch would silently remove real destinations because
  * their parent happened to be the one you were standing in.
+ *
+ * With [open], only the branches named in it are walked into; null walks into all of them.
  */
 fun gridlinkMoveTargets(
     folders: List<GridlinkFolder>,
+    open: Set<String>? = null,
     depth: Int = 0,
 ): List<GridlinkMoveTarget> = buildList {
     folders.forEach { folder ->
         add(GridlinkMoveTarget(folder, depth))
-        addAll(gridlinkMoveTargets(folder.children, depth + 1))
+        if (open == null || folder.id in open) addAll(gridlinkMoveTargets(folder.children, open, depth + 1))
     }
 }

@@ -26,6 +26,7 @@ data class ImapSearchCriteria(
     val from: String = "",
     val recipient: String = "",
     val subject: String = "",
+    val body: String = "",
     val flagged: Boolean = false,
     val afterMillis: Long? = null,
     val beforeMillis: Long? = null,
@@ -71,6 +72,7 @@ fun buildImapSearch(criteria: ImapSearchCriteria): ImapSearchCommand {
     val from = criteria.from.trim()
     val recipient = criteria.recipient.trim()
     val subject = criteria.subject.trim()
+    val body = criteria.body.trim()
     val text = criteria.text.trim()
 
     if (criteria.flagged) keys += "FLAGGED"
@@ -80,9 +82,10 @@ fun buildImapSearch(criteria: ImapSearchCriteria): ImapSearchCommand {
     criteria.afterMillis?.let { keys += "SINCE ${imapDay(it)}" }
     criteria.beforeMillis?.let { keys += "BEFORE ${imapDay(it, plusDays = 1)}" }
     // Full-text last: it is the most expensive key, and servers evaluate left to right.
+    if (body.isNotEmpty()) keys += "BODY ${quote(body)}"
     if (text.isNotEmpty()) keys += "TEXT ${quote(text)}"
 
-    val needsUtf8 = listOf(text, from, recipient, subject).any { value -> value.any { it.code > 127 } }
+    val needsUtf8 = listOf(text, from, recipient, subject, body).any { value -> value.any { it.code > 127 } }
     return ImapSearchCommand(keys = keys.joinToString(" ").ifEmpty { "ALL" }, needsUtf8 = needsUtf8)
 }
 

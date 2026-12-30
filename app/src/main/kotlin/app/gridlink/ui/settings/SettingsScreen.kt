@@ -89,6 +89,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -159,6 +160,7 @@ import app.gridlink.core.data.settings.NotificationContent
 import app.gridlink.core.data.settings.PreviewLines
 import app.gridlink.core.data.settings.SwipeAction
 import app.gridlink.core.data.settings.ThreadToolbarAction
+import app.gridlink.core.data.settings.mergedInboxAccounts
 import app.gridlink.core.data.text.htmlToText
 import app.gridlink.pgp.rememberPgpInteractionLauncher
 import app.gridlink.push.PushController
@@ -1926,6 +1928,7 @@ private fun AccountsScreen(
     // for the reason in [resolveAccountColors]: a different input set is a different answer.
     val resolvedColors = remember(accounts) { resolveAccountColors(accounts.map { it.id to it.color }) }
     val showAllInboxes by viewModel.showAllInboxes.collectAsStateWithLifecycle()
+    val leftOut by viewModel.mergedInboxExcluded.collectAsStateWithLifecycle()
     // The rows this screen manages (see the comment on the list below), in the stored order.
     val shown = remember(accounts) { accounts.filter { !it.importPending && !it.isShared } }
     val shownIds = remember(shown) { shown.map { it.id } }
@@ -2045,6 +2048,16 @@ private fun AccountsScreen(
                             subtitle = stringResource(R.string.settings_show_all_inboxes_summary),
                             checked = showAllInboxes,
                             onCheckedChange = viewModel::setShowAllInboxes,
+                        )
+                    }
+                }
+                if (showAllInboxes) {
+                    item(key = "included-accounts") {
+                        IncludedAccountsSection(
+                            accounts = accounts.filter { !it.importPending },
+                            colors = resolvedColors,
+                            leftOut = leftOut,
+                            onChange = viewModel::setInMergedInbox,
                         )
                     }
                 }
@@ -3723,3 +3736,37 @@ private fun DefaultIdentityRadioRow(selected: Boolean, onSelect: () -> Unit) {
 
 /** Up to this many account names are listed on the Notifications screen; more become a count. */
 private const val INSTANT_NAMES_SHOWN_MAX = 2
+
+/**
+ * Which accounts "All inboxes" gathers, one switch each.
+ *
+ * The last one left on cannot be switched off: an "All inboxes" of no inboxes is a blank list with
+ * no way to tell why.
+ */
+@Composable
+private fun IncludedAccountsSection(
+    accounts: List<StoredAccount>,
+    colors: Map<String, Int>,
+    leftOut: Set<String>,
+    onChange: (id: String, included: Boolean) -> Unit,
+) {
+    val included = mergedInboxAccounts(accounts.map { it.id }, leftOut)
+    SettingsSection(title = stringResource(R.string.settings_included_accounts)) {
+        accounts.forEach { account ->
+            val on = account.id in included
+            val last = on && included.size == 1
+            AccountRow(
+                seed = account.username,
+                label = account.label(),
+                email = account.username,
+                isCurrent = false,
+                color = accountColorOf(colors[account.id] ?: account.color),
+                subtitle = if (last) stringResource(R.string.settings_included_last) else null,
+                onClick = { if (!last) onChange(account.id, !on) },
+                trailing = {
+                    Switch(checked = on, onCheckedChange = { onChange(account.id, it) }, enabled = !last)
+                },
+            )
+        }
+    }
+}

@@ -147,7 +147,7 @@ class RootViewModel(application: Application) : AndroidViewModel(application) {
         // recomposition that follows, so the mirror would still read "unified" at the one moment
         // it is consulted — and every switch out of the unified inbox would silently reseed every
         // watched account instead of only the one being switched to.
-        PushController.unifiedInboxVisible = false
+        PushController.mergedInboxVisible = emptySet()
         refresh()
     }
 }
@@ -317,12 +317,12 @@ fun AppNavHost(
                             // model: that model lives BELOW this call (it is created by
                             // GridlinkHomeHost) and this decision is made before the host composes.
                             // The mirror is written by the host as the list changes. See
-                            // [PushController.unifiedInboxVisible].
+                            // [PushController.mergedInboxVisible].
                             //
                             // Only for INBOX mail, though. A watched folder is never merged, so a
                             // notification for another account's folder is not on screen at all,
                             // and staying put would open that folder on the wrong account.
-                            unifiedView = PushController.unifiedInboxVisible &&
+                            unifiedView = it.accountId in PushController.mergedInboxVisible &&
                                 NotificationAccountSwitch.inMergedInbox(
                                     mailboxId = it.mailboxId,
                                     ownerInboxId = accounts.firstOrNull { a -> a.id == it.accountId }?.inboxId,

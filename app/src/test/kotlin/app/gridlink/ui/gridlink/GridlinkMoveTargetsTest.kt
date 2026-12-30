@@ -68,4 +68,36 @@ class GridlinkMoveTargetsTest {
         assertTrue(rows.size > top.size)
         assertEquals(top.map { it.id }, rows.filter { it.depth == 0 }.map { it.folder.id })
     }
+
+    private val nested = listOf(
+        folder("Inbox", GridlinkFolderRole.INBOX),
+        folder("Drafts", GridlinkFolderRole.DRAFTS),
+        folder(
+            "Work",
+            children = listOf(folder("Recruiting"), folder("Clients", children = listOf(folder("Records")))),
+        ),
+        folder("Shopping", children = listOf(folder("Receipts"))),
+    )
+
+    @Test fun `a closed branch lists its folder alone, and opening one opens only that one`() {
+        fun names(open: Set<String>) = gridlinkMoveTargets(nested, open).map { it.folder.id }
+        assertEquals(listOf("Inbox", "Drafts", "Work", "Shopping"), names(emptySet()))
+        assertEquals(listOf("Inbox", "Drafts", "Work", "Recruiting", "Clients", "Shopping"), names(setOf("Work")))
+        assertEquals(listOf("Inbox", "Drafts", "Work", "Shopping"), names(setOf("Clients")))
+    }
+
+    @Test fun `finding a folder looks inside every branch and says where it is`() {
+        val found = gridlinkMoveMatches(nested, "REC")
+        assertEquals(listOf("Recruiting", "Records", "Receipts"), found.map { it.folder.id })
+        assertEquals(listOf("Work", "Work / Clients", "Shopping"), found.map { it.path })
+        assertTrue(gridlinkMoveMatches(nested, "zzz").isEmpty())
+    }
+
+    @Test fun `recent folders leave out what is gone, refused or already home, and stop at three`() {
+        val used = listOf("deleted", "Drafts", "Receipts", "Inbox", "Records", "Work", "Shopping")
+        assertEquals(
+            listOf("Receipts", "Records", "Work"),
+            gridlinkMoveRecent(nested, used, excludeId = "Inbox").map { it.folder.id },
+        )
+    }
 }

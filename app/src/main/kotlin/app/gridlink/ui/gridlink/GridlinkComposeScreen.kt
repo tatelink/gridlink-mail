@@ -473,55 +473,64 @@ fun GridlinkComposeScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var refocusBody by remember(draft) { mutableStateOf(false) }
 
-    fun addPicture(uri: android.net.Uri) {
-        val replacing = replacingPicture
-        replacingPicture = null
-        attachScope.launch {
-            val imported = try {
-                GridlinkPictureFiles.import(context, uri)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                attachNotice = (t as? ContentTooLargeException)?.let {
-                    context.getString(R.string.gl_compose_picture_too_big)
-                } ?: context.getString(R.string.gl_compose_picture_failed)
-                return@launch
-            }
-            attachNotice = null
-            val edge = maxOf(imported.width, imported.height)
-            val old = replacing?.let { cid -> pictures.firstOrNull { it.cid == cid } }
-            val wanted = old?.size ?: GRIDLINK_PICTURE_DEFAULT
-            val fresh = GridlinkPicture(
-                cid = imported.cid,
-                size = if (wanted.available(edge)) wanted else GridlinkPictureSize.ORIGINAL,
-                alt = old?.alt.orEmpty(),
-                sourceWidth = imported.width,
-                sourceHeight = imported.height,
-            )
-            if (old != null) {
-                pictures = pictures.map { if (it.cid == old.cid) fresh else it }
-                selectedPicture = fresh.cid
-                return@launch
-            }
-            val done = insertPicture(body.text, pictures, body.selection.max, fresh)
-            pictureUndo = null
-            bodySpans = remapSpans(bodySpans, body.text, done.text)
-            body = TextFieldValue(done.text, TextRange(done.caret))
-            pictures = done.pictures
-            // Back from the picker the field has lost focus; the effect below puts the caret back
-            // under the picture once the window is focused again, so typing carries on.
-            refocusBody = true
+    suspend fun addPicture(uri: android.net.Uri, replacing: String?) {
+        val imported = try {
+            GridlinkPictureFiles.import(context, uri)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            attachNotice = (t as? ContentTooLargeException)?.let {
+                context.getString(R.string.gl_compose_picture_too_big)
+            } ?: context.getString(R.string.gl_compose_picture_failed)
+            return
         }
+        attachNotice = null
+        val edge = maxOf(imported.width, imported.height)
+        val old = replacing?.let { cid -> pictures.firstOrNull { it.cid == cid } }
+        val wanted = old?.size ?: GRIDLINK_PICTURE_DEFAULT
+        val fresh = GridlinkPicture(
+            cid = imported.cid,
+            size = if (wanted.available(edge)) wanted else GridlinkPictureSize.ORIGINAL,
+            alt = old?.alt.orEmpty(),
+            sourceWidth = imported.width,
+            sourceHeight = imported.height,
+        )
+        if (old != null) {
+            pictures = pictures.map { if (it.cid == old.cid) fresh else it }
+            selectedPicture = fresh.cid
+            return
+        }
+        val done = insertPicture(body.text, pictures, body.selection.max, fresh)
+        pictureUndo = null
+        bodySpans = remapSpans(bodySpans, body.text, done.text)
+        body = TextFieldValue(done.text, TextRange(done.caret))
+        pictures = done.pictures
+        // Back from the picker the field has lost focus; the effect below puts the caret back
+        // under the picture once the window is focused again, so typing carries on.
+        refocusBody = true
+    }
+
+    // One after another, not side by side: each goes in under the one before it, so the message shows
+    // them in the order they were ticked. One that cannot be read says so and the rest still go in.
+    fun addPictures(uris: List<android.net.Uri>) {
+        attachScope.launch { uris.forEach { addPicture(it, replacing = null) } }
     }
 
     // The system photo picker: no storage permission, and only the pictures the user taps are shared.
-    val picturePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { picked ->
-        if (picked != null) addPicture(picked) else replacingPicture = null
+    val pictureSwap = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        val replacing = replacingPicture
+        replacingPicture = null
+        if (picked != null) attachScope.launch { addPicture(picked, replacing) }
     }
+    val picturePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { picked -> addPictures(picked) }
 
     fun pickPicture() {
-        picturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        val request = PickVisualMediaRequest.Builder()
+            .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            .setOrderedSelection(true)
+            .build()
+        if (replacingPicture != null) pictureSwap.launch(request) else picturePicker.launch(request)
     }
 
     // A focus request made before the window has come back from the picker is dropped, so this

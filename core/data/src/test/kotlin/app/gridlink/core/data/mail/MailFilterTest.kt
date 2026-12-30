@@ -86,4 +86,18 @@ class MailFilterTest {
             ),
         )
     }
+
+    @Test
+    fun subjectAndText_countAsFilters_andMatchTheirOwnFieldOnly() {
+        val both = MailFilter(subject = " invoice ", text = "due")
+        assertTrue(both.hasSubject && both.hasText && both.hasTyped && both.isActive)
+        assertEquals(2, both.count)
+        assertTrue(MailFilter(subject = " ", text = "\t").isEmpty)
+
+        val email = Email(id = "m-2", subject = "Your Invoice", preview = "Payment is due Friday")
+        assertTrue(email.matchesFilter(both))
+        assertFalse(email.matchesFilter(MailFilter(subject = "due")))
+        assertFalse(email.matchesFilter(MailFilter(text = "invoice")))
+        assertFalse(Email(id = "m-3").matchesFilter(MailFilter(subject = "x")))
+    }
 }

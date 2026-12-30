@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.theme.GridlinkMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -52,6 +54,8 @@ class GridlinkFolderMailScreenTest {
     private val moved = mutableListOf<GridlinkMessage>()
     private val selected = mutableListOf<GridlinkDestination>()
     private val asked = mutableListOf<Pair<String, String?>>()
+    private val sorts = mutableListOf<SortOrder>()
+    private val movedMany = mutableListOf<Pair<Set<String>, Boolean>>()
     private var emptied = 0
     private var covered by mutableStateOf(false)
     private var back: OnBackPressedDispatcher? = null
@@ -84,6 +88,8 @@ class GridlinkFolderMailScreenTest {
                     search = search,
                     onSearchQuery = if (wireSearch) ({ query, folderId -> asked += query to folderId }) else null,
                     covered = covered,
+                    onSort = { sorts += it },
+                    onMoveMessages = { ids, inFolder -> movedMany += ids to inFolder },
                 )
             }
         }
@@ -102,6 +108,46 @@ class GridlinkFolderMailScreenTest {
     private fun sheetLine(vararg text: String) = rule.onNode(hasTextExactly(*text) and hasClickAction())
 
     private fun top(text: String) = rule.onNodeWithText(text).getUnclippedBoundsInRoot().top
+
+    // ---- 2.1.17 ----------------------------------------------------------------------------------
+
+    @Test
+    fun aFolderHasItsOwnOrder_andSentIsNotSortedBySender() {
+        show(
+            folder = GridlinkFolder(id = "work", name = "Work"),
+            mail = GridlinkOpenFolder("work", MAIL, sort = SortOrder.DATE_ASC),
+        )
+        rule.onNodeWithContentDescription("Sort mail, Oldest first").performClick()
+        sheetLine("Sender, A to Z").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(SortOrder.SENDER), sorts)
+    }
+
+    @Test
+    fun sentOffersNoSenderOrder() {
+        show()
+        rule.onNodeWithContentDescription("Sort mail, Newest first").performClick()
+        sheetLine("Oldest first").assertExists()
+        sheetLine("Sender, A to Z").assertDoesNotExist()
+    }
+
+    @Test
+    fun searchResultsInAFolder_areTicked_andMoveAsksOnceForAll() {
+        val hits = listOf(MAIL[0], MAIL[1])
+        show(wireSearch = true, search = GridlinkSearchContent(query = "a", folderId = SENT.id, results = hits))
+        rule.onNodeWithContentDescription("Search mail").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("a")
+        rule.waitForIdle()
+        row(MAIL[0].subject).performSemanticsAction(SemanticsActions.OnLongClick)
+        rule.waitForIdle()
+        row(MAIL[1].subject).performClick()
+        rule.onNodeWithText("2 selected").assertExists()
+        rule.onNodeWithText("Move").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(hits.map { it.id }.toSet() to true), movedMany)
+        assertTrue(actions.isEmpty())
+        rule.onNodeWithText("2 selected").assertDoesNotExist()
+    }
 
     // ---- what the list draws ----------------------------------------------------------------------
 

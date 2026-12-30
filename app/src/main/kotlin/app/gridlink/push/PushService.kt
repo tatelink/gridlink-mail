@@ -147,7 +147,7 @@ class PushService : Service() {
         if (gen != generation) return
         val repo = application.container.mailRepository
         val currentId = application.container.accountStore.currentId()
-        val unified = PushController.unifiedInboxVisible
+        val merged = PushController.mergedInboxVisible
         runCatching {
             // Seed/announce baselines for every account in the group. The silent reseed is decided
             // per ACCOUNT, not per arm: one arm covers every watched account, but only the inbox on
@@ -155,7 +155,7 @@ class PushService : Service() {
             // on a reconnect, and for the accounts the user is not looking at, that is what
             // announces the mail that arrived during the gap.
             group.forEach { credentials ->
-                val reset = shouldResetBaseline(credentials.id, userInitiated, currentId, unified)
+                val reset = resetsBaseline(credentials.id, userInitiated, currentId, merged)
                 // Deliberately per account, so one account's failure does not cost the whole group
                 // its connection — but never silently: a seed that fails leaves that account on a
                 // stale baseline, and the NEXT pass then announces against it. Without this line

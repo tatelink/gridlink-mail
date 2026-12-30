@@ -1,6 +1,7 @@
 package app.gridlink.ui.gridlink
 
 import androidx.compose.runtime.Immutable
+import app.gridlink.core.data.settings.SortOrder
 
 /**
  * The mailboxes a Gridlink screen is showing, when something behind it has real ones.
@@ -47,6 +48,8 @@ data class GridlinkFolderContent(
      * allowed to know what a `MailProtocol` is. This is the answer, not the reason for it.
      */
     val watchIsInstant: Boolean = true,
+    /** The folders mail was last moved to, newest first, for the top of the Move sheet. */
+    val recentMoves: List<String> = emptyList(),
 )
 
 /**
@@ -83,6 +86,8 @@ data class GridlinkOpenFolder(
      * resolves is worse — so this is the only thing that separates the two.
      */
     val failed: Boolean = false,
+    /** The order [messages] is in, remembered for this folder alone. */
+    val sort: SortOrder = SortOrder.DATE_DESC,
 )
 
 /**

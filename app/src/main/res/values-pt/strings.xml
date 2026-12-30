@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Mover para o fim</string>
     <string name="settings_account_open_settings">Configurações da conta</string>
     <string name="settings_show_all_inboxes">Mostrar “Todas as caixas de entrada” no menu</string>
-    <string name="settings_show_all_inboxes_summary">Uma lista com a caixa de entrada de cada conta. Desative para ver uma conta por vez.</string>
+    <string name="settings_show_all_inboxes_summary">Uma lista com todas as caixas de entrada que você escolher abaixo.</string>
     <string name="inbox_all_inboxes_open">Abrir Todas as caixas de entrada</string>
     <string name="inbox_all_inboxes_hide">Ocultar Todas as caixas de entrada</string>
     <string name="inbox_all_inboxes_actions">Opções de Todas as caixas de entrada</string>
@@ -1732,4 +1732,34 @@
     <string name="gl_cal_guests_summary_declined">%1$d recusaram</string>
     <string name="gl_cal_guests_summary_waiting">%1$d a aguardar</string>
     <string name="gl_cal_invite_reply_recorded">Resposta de %1$s atualizada no calendário.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Ordenar e-mails</string>
+    <string name="gl_list_sort_hint">Lembrado para cada pasta</string>
+    <string name="gl_list_sort_newest">Mais recentes primeiro</string>
+    <string name="gl_list_sort_oldest">Mais antigos primeiro</string>
+    <string name="gl_list_sort_sender">Remetente, de A a Z</string>
+    <string name="gl_list_sort_starred">Com estrela primeiro</string>
+    <string name="gl_list_sort_unread">Não lidos primeiro</string>
+    <string name="gl_list_sort_newest_short">Recentes</string>
+    <string name="gl_list_sort_oldest_short">Antigos</string>
+    <string name="gl_list_sort_sender_short">Remetente</string>
+    <string name="gl_list_sort_rest">Todo o resto</string>
+    <string name="gl_list_filter_subject">Assunto</string>
+    <string name="gl_list_filter_any_subject">Qualquer assunto</string>
+    <string name="gl_list_filter_text">Texto na mensagem</string>
+    <string name="gl_list_filter_any_text">Qualquer texto</string>
+    <string name="gl_list_filter_subject_chip">Assunto: %1$s</string>
+    <string name="gl_list_filter_text_chip">Texto: %1$s</string>
+    <string name="gl_thread_move_find">Encontrar uma pasta</string>
+    <string name="gl_thread_move_recent">Recentes</string>
+    <string name="gl_thread_move_all">Todas as pastas</string>
+    <string name="gl_thread_move_none_found">Nenhuma pasta com esse nome</string>
+    <string name="settings_included_accounts">Contas incluídas</string>
+    <string name="settings_included_last">Pelo menos uma conta fica ativada</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d pasta</item>
+        <item quantity="many">%1$d pastas</item>
+        <item quantity="other">%1$d pastas</item>
+    </plurals>
 </resources>

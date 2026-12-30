@@ -456,7 +456,7 @@
     <string name="settings_account_move_bottom">Placer en bas</string>
     <string name="settings_account_open_settings">Paramètres du compte</string>
     <string name="settings_show_all_inboxes">Afficher « Toutes les boîtes de réception » dans le menu</string>
-    <string name="settings_show_all_inboxes_summary">Une seule liste avec la boîte de réception de chaque compte. Désactivez pour voir un compte à la fois.</string>
+    <string name="settings_show_all_inboxes_summary">Une seule liste avec toutes les boîtes de réception choisies ci-dessous.</string>
     <string name="inbox_all_inboxes_open">Ouvrir Toutes les boîtes de réception</string>
     <string name="inbox_all_inboxes_hide">Masquer Toutes les boîtes de réception</string>
     <string name="inbox_all_inboxes_actions">Options de Toutes les boîtes de réception</string>
@@ -1731,4 +1731,34 @@
     <string name="gl_cal_guests_summary_declined">%1$d refusés</string>
     <string name="gl_cal_guests_summary_waiting">%1$d en attente</string>
     <string name="gl_cal_invite_reply_recorded">Réponse de %1$s mise à jour dans votre agenda.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Trier les messages</string>
+    <string name="gl_list_sort_hint">Mémorisé pour chaque dossier</string>
+    <string name="gl_list_sort_newest">Plus récents en premier</string>
+    <string name="gl_list_sort_oldest">Plus anciens en premier</string>
+    <string name="gl_list_sort_sender">Expéditeur, de A à Z</string>
+    <string name="gl_list_sort_starred">Suivis en premier</string>
+    <string name="gl_list_sort_unread">Non lus en premier</string>
+    <string name="gl_list_sort_newest_short">Récents</string>
+    <string name="gl_list_sort_oldest_short">Anciens</string>
+    <string name="gl_list_sort_sender_short">Expéditeur</string>
+    <string name="gl_list_sort_rest">Tout le reste</string>
+    <string name="gl_list_filter_subject">Objet</string>
+    <string name="gl_list_filter_any_subject">N’importe quel objet</string>
+    <string name="gl_list_filter_text">Texte du message</string>
+    <string name="gl_list_filter_any_text">N’importe quel texte</string>
+    <string name="gl_list_filter_subject_chip">Objet : %1$s</string>
+    <string name="gl_list_filter_text_chip">Texte : %1$s</string>
+    <string name="gl_thread_move_find">Trouver un dossier</string>
+    <string name="gl_thread_move_recent">Récents</string>
+    <string name="gl_thread_move_all">Tous les dossiers</string>
+    <string name="gl_thread_move_none_found">Aucun dossier de ce nom</string>
+    <string name="settings_included_accounts">Comptes inclus</string>
+    <string name="settings_included_last">Au moins un compte reste activé</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d dossier</item>
+        <item quantity="many">%1$d dossiers</item>
+        <item quantity="other">%1$d dossiers</item>
+    </plurals>
 </resources>

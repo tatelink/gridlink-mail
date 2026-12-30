@@ -64,7 +64,7 @@ object PushController {
      * a beat too late.
      */
     @Volatile
-    var unifiedInboxVisible: Boolean = false
+    var mergedInboxVisible: Set<String> = emptySet()
 
     fun transportFor(context: Context, credentials: AccountCredentials): Transport =
         transportFor(context, credentials, isBatterySaver(context))
@@ -192,7 +192,7 @@ object PushController {
             // arm the inbox on screen reseeds silently; every other account diffs, and so do
             // background arms.
             accounts.forEach {
-                val reset = shouldResetBaseline(it.id, userInitiated, currentId, unifiedInboxVisible)
+                val reset = resetsBaseline(it.id, userInitiated, currentId, mergedInboxVisible)
                 PushFetchWorker.enqueue(appContext, it.id, resetInbox = reset)
             }
         } else {
@@ -214,7 +214,7 @@ object PushController {
                     e,
                 )
                 accounts.forEach {
-                    val reset = shouldResetBaseline(it.id, userInitiated, currentId, unifiedInboxVisible)
+                    val reset = resetsBaseline(it.id, userInitiated, currentId, mergedInboxVisible)
                     PushFetchWorker.enqueue(appContext, it.id, resetInbox = reset)
                 }
             }
@@ -248,3 +248,20 @@ internal fun shouldResetBaseline(
     currentAccountId: String?,
     unifiedInbox: Boolean,
 ): Boolean = userInitiated && (unifiedInbox || accountId == currentAccountId)
+
+/**
+ * [shouldResetBaseline] for a list showing [merged]: the accounts in "All inboxes", or none while it
+ * shows one account's inbox. Merged, the reader is looking at exactly those and not at the bound
+ * account as such, which may be one they left out.
+ */
+internal fun resetsBaseline(
+    accountId: String,
+    userInitiated: Boolean,
+    currentAccountId: String?,
+    merged: Set<String>,
+): Boolean = shouldResetBaseline(
+    accountId = accountId,
+    userInitiated = userInitiated,
+    currentAccountId = currentAccountId.takeIf { merged.isEmpty() },
+    unifiedInbox = accountId in merged,
+)

@@ -8,7 +8,9 @@ import app.gridlink.core.data.db.EmailEntity
 import app.gridlink.core.data.db.GridlinkDatabase
 import app.gridlink.core.data.db.MailboxEntity
 import app.gridlink.core.data.mail.MailFilter
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.gridlink.GridlinkFolderRole
+import app.gridlink.ui.gridlink.GridlinkMailAction
 import app.gridlink.ui.gridlink.GridlinkMailContent
 import app.gridlink.ui.gridlink.GridlinkMenuItem
 import app.gridlink.ui.gridlink.GridlinkMessage
@@ -76,7 +78,11 @@ class GridlinkMailViewModelTest {
         // The one setting this class writes goes back to its default, so it does not leak into the
         // next class in the JVM. Safe to block on here only because [setUnified] never returns with
         // a write still in flight.
-        runBlocking { settings.setUnifiedInbox(false) }
+        runBlocking {
+            settings.setUnifiedInbox(false)
+            settings.mergedInboxExcluded.first().forEach { settings.setInMergedInbox(it, included = true) }
+            settings.folderSorts.first().keys.forEach { settings.setFolderSort(it, SortOrder.DATE_DESC) }
+        }
         seedDb.close()
     }
 
@@ -315,6 +321,84 @@ class GridlinkMailViewModelTest {
         setUnified(false)
         awaitMail("the bound account alone again") { it.humans.map { r -> r.id } == listOf("a1") }
         await("the merge to be withdrawn") { true.takeIf { !vm.unified.value } }
+    }
+
+    @Test
+    fun anAccountLeftOutOfAllInboxes_isNotInTheList_andComesBackWhenIncluded() {
+        val avery = addAccount()
+        val sam = addAccount(email = "sam@example.invalid", name = "Sam", inbox = "inbox-sam")
+        seedEmails(
+            email(avery, "a1", "For Avery", hoursAgo = 2),
+            email(sam, "s1", "For Sam", hoursAgo = 1, mailbox = "inbox-sam"),
+        )
+        subscribe(vm.unified)
+        bindAndSettle(avery)
+        setUnified(true)
+        awaitMail("both accounts' rows") { it.humans.size == 2 }
+
+        // The bound account itself, which is the hard case: the list is then Sam's alone.
+        runBlocking { settings.setInMergedInbox(avery, included = false) }
+        val left = awaitMail("Sam's rows alone") { it.humans.map { r -> r.subject } == listOf("For Sam") }
+        assertEquals("the rows still say whose they are", listOf("Sam"), left.humans.map { it.accountLabel })
+        assertTrue("it is still All inboxes", vm.unified.value)
+
+        runBlocking { settings.setInMergedInbox(avery, included = true) }
+        awaitMail("both again") { it.humans.size == 2 }
+    }
+
+    @Test
+    fun theInboxesOrder_isRememberedForThatListAlone() {
+        val id = addAccount()
+        seed { mailboxDao().upsertAll(listOf(MailboxEntity(id, "work", "Work", null, null, 0, 0, 0))) }
+        seedEmails(
+            email(id, "m1", "One", hoursAgo = 1, from = "Zoe" to "zoe@example.invalid"),
+            email(id, "m2", "Two", hoursAgo = 2, from = "Adam" to "adam@example.invalid"),
+            email(id, "w1", "Work one", hoursAgo = 1, mailbox = "work"),
+            email(id, "w2", "Work two", hoursAgo = 2, mailbox = "work"),
+        )
+        bindAndSettle(id)
+        assertEquals(SortOrder.DATE_DESC, vm.mail.value.sort)
+
+        vm.sortInbox(SortOrder.SENDER)
+        val sorted = awaitMail("the inbox by sender") { it.sort == SortOrder.SENDER }
+        assertEquals(listOf("m2", "m1"), sorted.humans.map { it.id })
+
+        vm.openFolder("work")
+        val work = await("the folder") { vm.folders.value.open?.takeIf { it.messages.size == 2 } }
+        assertEquals(SortOrder.DATE_DESC, work.sort)
+        vm.sortFolder("work", SortOrder.DATE_ASC)
+        val oldest = await("the folder oldest first") {
+            vm.folders.value.open?.takeIf { it.sort == SortOrder.DATE_ASC }
+        }
+        assertEquals(listOf("w2", "w1"), oldest.messages.map { it.id })
+        assertEquals("the inbox kept its own", SortOrder.SENDER, vm.mail.value.sort)
+    }
+
+    @Test
+    fun theTextFilter_showsWhatThePreviewHolds_whenTheServerCannotBeAsked() {
+        val id = addAccount()
+        seedEmails(email(id, "m1", "Quarterly review", hoursAgo = 1), email(id, "m2", "Lunch tomorrow", hoursAgo = 2))
+        bindAndSettle(id)
+        vm.filter(MailFilter(text = "lunch tomorrow prev"))
+        awaitMail("the text filter") { it.humans.map { r -> r.id } == listOf("m2") }
+        vm.filter(MailFilter(subject = "QUARTERLY"))
+        awaitMail("the subject filter") { it.humans.map { r -> r.id } == listOf("m1") }
+        vm.filter(MailFilter(text = "nowhere"))
+        awaitMail("an empty answer that is not still loading") { it.humans.isEmpty() && !it.loading }
+    }
+
+    @Test
+    fun whatIsDoneToASearchResult_showsInTheAnswer_untilTheQuestionChanges() {
+        val id = addAccount()
+        seedEmails(email(id, "m1", "Order one", hoursAgo = 1), email(id, "m2", "Order two", hoursAgo = 2))
+        bindAndSettle(id)
+        vm.search("order")
+        awaitMail("the answer") { it.search?.results?.size == 2 }
+
+        vm.act(setOf("m1"), GridlinkMailAction.STAR)
+        awaitMail("the star") { it.search?.results?.firstOrNull { r -> r.id == "m1" }?.starred == true }
+        vm.act(setOf("m2"), GridlinkMailAction.ARCHIVE)
+        awaitMail("the archived one to leave") { it.search?.results?.map { r -> r.id } == listOf("m1") }
     }
 
     @Test

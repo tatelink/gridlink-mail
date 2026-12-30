@@ -43,6 +43,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -350,9 +352,13 @@ fun GridlinkSearchPill(
     placeholder: String = stringResource(R.string.search_field_label),
     /** An open message hides the list this pill belongs to, so back is the message's, not the pill's. */
     covered: Boolean = false,
+    /** Off when the pill is put back already open, over results the keyboard would cover. */
+    focusOnOpen: Boolean = true,
 ) {
     val colors = GridlinkTheme.colors
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    val quietOpen = remember { initiallyExpanded && !focusOnOpen }
+    var opened by remember { mutableStateOf(false) }
     // Reported from an effect rather than from each of the two places that flip the flag, so a
     // state RESTORED as open (rotation, process death, the gallery's deep link) reports itself
     // too. Keyed on the value, so it fires once per change and not once per recomposition.
@@ -480,7 +486,9 @@ fun GridlinkSearchPill(
     // attached throws, and AnimatedContent only attaches the expanded branch after this frame, so
     // the request has to be keyed on the transition rather than fired inline.
     LaunchedEffect(expanded) {
-        if (!expanded) return@LaunchedEffect
+        val first = !opened
+        opened = true
+        if (!expanded || (first && quietOpen)) return@LaunchedEffect
         focusRequester.requestFocus()
         // ⚠️ Not redundant. Focus raises the IME on most builds and silently does not on some, and a
         // search pill that opens without a keyboard is a search box you cannot type in until you tap
@@ -497,9 +505,11 @@ fun GridlinkSectionLabel(
     /** Slides with the rows when a selection opens, so the label never breaks the text's left edge.
      *  Owned by the screen; see [GridlinkMessageRow]'s note on why nothing animates this locally. */
     gutter: androidx.compose.ui.unit.Dp = 0.dp,
+    /** Off for a heading that is somebody's name. */
+    capitals: Boolean = true,
 ) {
     Text(
-        text = text.uppercase(),
+        text = if (capitals) text.uppercase() else text,
         style = GridlinkType.sectionLabel,
         color = GridlinkTheme.colors.textSecondary,
         modifier = modifier
@@ -604,6 +614,9 @@ enum class GridlinkSelectionAction(
      */
     MORE(R.string.inbox_more, Icons.Outlined.MoreHoriz),
 
+    /** The sheet offers one of these two: [UNSTAR] once every ticked message already has its star. */
+    STAR(R.string.inbox_flag, Icons.Outlined.StarOutline, inPill = false),
+    UNSTAR(R.string.inbox_unflag, Icons.Outlined.Star, inPill = false),
     SPAM(R.string.gl_list_mark_spam, Icons.Outlined.Report, inPill = false),
     MARK_READ(R.string.inbox_mark_read, Icons.Outlined.MarkEmailRead, inPill = false),
     MARK_UNREAD(R.string.inbox_mark_unread, Icons.Outlined.MarkEmailUnread, inPill = false),

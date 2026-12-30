@@ -457,7 +457,7 @@
     <string name="settings_account_move_bottom">Переместить в конец</string>
     <string name="settings_account_open_settings">Настройки аккаунта</string>
     <string name="settings_show_all_inboxes">Показывать «Все входящие» в меню</string>
-    <string name="settings_show_all_inboxes_summary">Один список с входящими всех аккаунтов. Выключите, чтобы видеть по одному аккаунту.</string>
+    <string name="settings_show_all_inboxes_summary">Один список со всеми входящими, выбранными ниже.</string>
     <string name="inbox_all_inboxes_open">Открыть «Все входящие»</string>
     <string name="inbox_all_inboxes_hide">Скрыть «Все входящие»</string>
     <string name="inbox_all_inboxes_actions">Параметры «Все входящие»</string>
@@ -1777,4 +1777,35 @@
     <string name="gl_cal_guests_summary_declined">%1$d отклонили</string>
     <string name="gl_cal_guests_summary_waiting">%1$d ожидают</string>
     <string name="gl_cal_invite_reply_recorded">Ответ от %1$s обновлён в календаре.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Сортировка писем</string>
+    <string name="gl_list_sort_hint">Запоминается для каждой папки</string>
+    <string name="gl_list_sort_newest">Сначала новые</string>
+    <string name="gl_list_sort_oldest">Сначала старые</string>
+    <string name="gl_list_sort_sender">Отправитель, от А до Я</string>
+    <string name="gl_list_sort_starred">Сначала помеченные</string>
+    <string name="gl_list_sort_unread">Сначала непрочитанные</string>
+    <string name="gl_list_sort_newest_short">Новые</string>
+    <string name="gl_list_sort_oldest_short">Старые</string>
+    <string name="gl_list_sort_sender_short">Отправитель</string>
+    <string name="gl_list_sort_rest">Всё остальное</string>
+    <string name="gl_list_filter_subject">Тема</string>
+    <string name="gl_list_filter_any_subject">Любая тема</string>
+    <string name="gl_list_filter_text">Текст в письме</string>
+    <string name="gl_list_filter_any_text">Любой текст</string>
+    <string name="gl_list_filter_subject_chip">Тема: %1$s</string>
+    <string name="gl_list_filter_text_chip">Текст: %1$s</string>
+    <string name="gl_thread_move_find">Найти папку</string>
+    <string name="gl_thread_move_recent">Недавние</string>
+    <string name="gl_thread_move_all">Все папки</string>
+    <string name="gl_thread_move_none_found">Нет папки с таким названием</string>
+    <string name="settings_included_accounts">Включённые аккаунты</string>
+    <string name="settings_included_last">Хотя бы один аккаунт остаётся включённым</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d папка</item>
+        <item quantity="few">%1$d папки</item>
+        <item quantity="many">%1$d папок</item>
+        <item quantity="other">%1$d папки</item>
+    </plurals>
 </resources>

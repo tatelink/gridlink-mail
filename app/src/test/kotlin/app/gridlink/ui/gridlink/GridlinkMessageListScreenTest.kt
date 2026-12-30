@@ -13,10 +13,12 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import app.gridlink.core.data.mail.MailFilter
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.theme.GridlinkMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,6 +65,8 @@ class GridlinkMessageListScreenTest {
     private val toggledThreads = mutableListOf<String>()
     private val snoozed = mutableListOf<String>()
     private val askedFolders = mutableListOf<String?>()
+    private val sorts = mutableListOf<SortOrder>()
+    private var recent = emptyList<String>()
     private var composed = 0
 
     /** The host's copy of the selection, fed back in: the list never owns it. */
@@ -116,6 +121,8 @@ class GridlinkMessageListScreenTest {
                     onOpenMessage = { opened += it },
                     onCompose = { composed++ },
                     onMove = { ids, folder -> moved += ids to folder },
+                    onSort = { sorts += it },
+                    recentFolderIds = recent,
                 )
             }
         }
@@ -417,9 +424,13 @@ class GridlinkMessageListScreenTest {
         rule.onNodeWithText("Move 1 message").assertExists()
         rule.onNodeWithText("Choose a folder").assertExists()
 
-        // Receipts is the last of thirteen rows in a picker that scrolls inside its card; scrolled
-        // to, the row is still under the card's clip for a pointer, so the tap goes by semantics.
-        sheetLine("Receipts").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        // Receipts is inside a branch, and every branch starts closed, so it is found by name. The row
+        // is under the card's clip for a pointer, so the tap goes by semantics.
+        rule.onNode(hasText("Find a folder") and hasSetTextAction()).performTextInput("receipts")
+        rule.waitForIdle()
+        val branch = gridlinkMoveMatches(GridlinkSampleTree.mailboxes, "receipts").first().path
+        rule.onNode(hasTextExactly("Receipts", branch) and hasClickAction())
+            .performSemanticsAction(SemanticsActions.OnClick)
         rule.waitForIdle()
         assertEquals(listOf(setOf("4") to "receipts"), moved)
         assertTrue("a move is never also an action", actions.isEmpty())
@@ -568,5 +579,112 @@ class GridlinkMessageListScreenTest {
         rule.onAllNodesWithContentDescription("Archive").assertCountEquals(4)
         rule.onAllNodesWithContentDescription("Mark read").assertCountEquals(2)
         rule.onAllNodesWithContentDescription("Mark unread").assertCountEquals(2)
+    }
+
+    // ---- 2.1.17 -----------------------------------------------------------------------------------
+
+    @Test
+    fun sortButton_saysTheOrder_andAPickClosesThePopupAndIsReported() {
+        show(mail = mail)
+        rule.onNodeWithContentDescription("Sort mail, Newest first").performClick()
+        rule.onNodeWithText("Remembered for each folder").assertExists()
+        sheetLine("Sender, A to Z").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(SortOrder.SENDER), sorts)
+        rule.onNodeWithText("Remembered for each folder").assertDoesNotExist()
+
+        hostMail = mail.copy(sort = SortOrder.SENDER)
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Sort mail, Sender, A to Z").assertExists()
+        rule.onNodeWithText("TODAY").assertDoesNotExist()
+        // The heading and the row's own sender line.
+        rule.onAllNodesWithText("Sender 1", useUnmergedTree = true).assertCountEquals(2)
+    }
+
+    @Test
+    fun moreSheet_starsTheSelection_andOffersUnstarOnceAllAreStarred() {
+        show(mail = mail)
+        longPress("Alpha today")
+        row("Beta today").performClick()
+        rule.onNodeWithText("More").performClick()
+        sheetLine("Unstar").assertDoesNotExist()
+        sheetLine("Star").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(setOf("1", "2") to GridlinkMailAction.STAR), actions)
+        assertTrue(selection.isEmpty())
+
+        longPress("Alpha today")
+        rule.onNodeWithText("More").performClick()
+        sheetLine("Star").assertDoesNotExist()
+        sheetLine("Unstar").performClick()
+        rule.waitForIdle()
+        assertEquals(setOf("1") to GridlinkMailAction.UNSTAR, actions.last())
+    }
+
+    @Test
+    fun searchResults_areTickedByLongPress_andTheToolbarActsOnThemAlone() {
+        val hits = listOf(
+            message("r1", "Order shipped"),
+            message("r2", "Order delivered"),
+            message("r3", "Order refund"),
+        )
+        show(
+            mail = mail.copy(search = GridlinkSearchContent(query = "order", results = hits)),
+            initialSearchExpanded = true,
+        )
+        rule.onNodeWithText("Search mail").performTextInput("order")
+        rule.waitForIdle()
+
+        longPress("Order shipped")
+        assertEquals(setOf("r1"), selection)
+        rule.onNodeWithText("1 selected").assertExists()
+        rule.onNodeWithText("Order refund").assertExists()
+        row("Order delivered").performClick()
+        assertEquals(setOf("r1", "r2"), selection)
+        assertTrue("a tap ticks while selecting, it opens nothing", opened.isEmpty())
+
+        rule.onNodeWithContentDescription("Select all").performClick()
+        rule.waitForIdle()
+        assertEquals("only what the search found", setOf("r1", "r2", "r3"), selection)
+
+        rule.onNodeWithText("Archive").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(setOf("r1", "r2", "r3") to GridlinkMailAction.ARCHIVE), actions)
+        assertTrue(selection.isEmpty())
+        // Still in the search, with what was typed still there.
+        rule.onNodeWithText("Alpha today").assertDoesNotExist()
+        rule.onNode(hasText("order") and hasSetTextAction()).assertExists()
+    }
+
+    @Test
+    fun filterSheet_reportsTheSubjectAndTheText() {
+        show(mail = mail)
+        rule.onNodeWithText("Filter").performClick()
+        rule.onNodeWithText("Any text").assertExists()
+        rule.onNode(hasText("Any subject") and hasSetTextAction()).performTextInput("invoice")
+        rule.waitForIdle()
+        assertEquals(MailFilter(subject = "invoice"), filters.last())
+        rule.onNodeWithText("Subject: invoice").assertExists()
+    }
+
+    @Test
+    fun moveSheet_startsClosed_offersTheRecentFolders_andFindsOneByName() {
+        recent = listOf("receipts")
+        show(mail = mail)
+        longPress("Alpha today")
+        rule.onNodeWithText("Move").performClick()
+        rule.onNodeWithText("RECENT").assertExists()
+        rule.onNodeWithText("ALL FOLDERS").assertExists()
+        val branch = GridlinkSampleTree.mailboxes.first { it.children.isNotEmpty() }
+        val inside = branch.children.first()
+        rule.onNodeWithText(inside.name).assertDoesNotExist()
+
+        rule.onNode(hasText("Find a folder") and hasSetTextAction()).performTextInput(inside.name.take(4))
+        rule.waitForIdle()
+        rule.onNodeWithText("RECENT").assertDoesNotExist()
+        rule.onNode(hasTextExactly(inside.name, branch.name) and hasClickAction())
+            .performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertEquals(listOf(setOf("1") to inside.id), moved)
     }
 }

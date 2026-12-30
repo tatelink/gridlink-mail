@@ -60,6 +60,7 @@ import androidx.core.text.HtmlCompat
 import app.gridlink.R
 import app.gridlink.core.data.contacts.ContactEdit
 import app.gridlink.core.data.mail.MailFilter
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.core.data.settings.ThreadToolbarAction
 import app.gridlink.ui.gridlink.GridlinkSampleContacts.GridlinkContact
 import app.gridlink.ui.theme.GridlinkDimens
@@ -938,6 +939,10 @@ fun GridlinkRoot(
      * to a no-op for [onSearchQuery]'s reason, and the sample filters its own fixtures.
      */
     onFilter: (MailFilter) -> Unit = {},
+    /** A new order was picked for the inbox list. Whoever supplies [mail] sorts and remembers it. */
+    onSortInbox: (SortOrder) -> Unit = {},
+    /** The same for one folder, by its mailbox id. */
+    onSortFolder: (String, SortOrder) -> Unit = { _, _ -> },
     /** Screen-capture hook: the inbox opens with these chips already lit. */
     initialFilter: MailFilter = MailFilter.none,
     /**
@@ -1968,7 +1973,7 @@ fun GridlinkRoot(
      * that is ITSELF the detail layer, so it calls `onMove` directly and leaves the mailbox open.
      * Sharing one variable would mean one of the two pickers doing the other's filing.
      */
-    var movingFromFolder by remember { mutableStateOf<String?>(null) }
+    var movingFromFolder by remember { mutableStateOf<GridlinkFolderMove?>(null) }
 
     // Print is the one thread action that leaves the app's own world and hands a document to the
     // system spooler, so it needs a Context. Read once here rather than at the dispatch site, which
@@ -2888,6 +2893,8 @@ fun GridlinkRoot(
                             onSearchOpenChange = onSearchOpenChange,
                             onToggleThread = onToggleThread,
                             onFilter = onFilter,
+                            onSort = onSortInbox,
+                            recentFolderIds = folders?.recentMoves.orEmpty(),
                             initialFilter = initialFilter,
                             initialSwipeId = initialSwipeId,
                             initialSwipeFraction = initialSwipeFraction,
@@ -3019,10 +3026,16 @@ fun GridlinkRoot(
                                 // than offering one that lies.
                                 onMailAction = if (folders != null) onMailAction else null,
                                 onMoveMessage = if (folders != null) {
-                                    { message -> movingFromFolder = message.id }
+                                    { message ->
+                                        movingFromFolder = GridlinkFolderMove(setOf(message.id), openFolder.id)
+                                    }
                                 } else {
                                     null
                                 },
+                                onMoveMessages = { ids, inFolder ->
+                                    movingFromFolder = GridlinkFolderMove(ids, openFolder.id.takeIf { inFolder })
+                                },
+                                onSort = if (folders != null) ({ onSortFolder(openFolder.id, it) }) else null,
                             )
                         } else {
                             GridlinkFolderScreen(
@@ -3414,6 +3427,7 @@ fun GridlinkRoot(
                 movingThread?.let { id ->
                     GridlinkMovePicker(
                         tree = folderTree,
+                        recentIds = folders?.recentMoves.orEmpty(),
                         count = 1,
                         onDismiss = { movingThread = null },
                         onPick = { folder ->
@@ -3428,16 +3442,17 @@ fun GridlinkRoot(
 
                 // Move, raised from a long-press in a folder list. Same picker, same tree, same
                 // exclusion; only the filing differs, and [movingFromFolder] says why.
-                movingFromFolder?.let { id ->
+                movingFromFolder?.let { move ->
                     GridlinkMovePicker(
                         tree = folderTree,
-                        count = 1,
+                        recentIds = folders?.recentMoves.orEmpty(),
+                        count = move.ids.size,
                         onDismiss = { movingFromFolder = null },
                         onPick = { folder ->
                             movingFromFolder = null
-                            onMove(setOf(id), folder.id)
+                            onMove(move.ids, folder.id)
                         },
-                        excludeId = openFolderId,
+                        excludeId = move.from,
                     )
                 }
 
@@ -3576,3 +3591,6 @@ private sealed interface GridlinkDetail {
 
     data class Event(val event: GridlinkEvent) : GridlinkDetail
 }
+
+/** Mail waiting for a folder to go to, and the one it is in when it is all in the same place. */
+private data class GridlinkFolderMove(val ids: Set<String>, val from: String?)

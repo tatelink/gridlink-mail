@@ -1061,6 +1061,7 @@ internal fun SearchQuery.toImapCriteria() = ImapSearchCriteria(
     from = from,
     recipient = recipient,
     subject = subject,
+    body = body,
     flagged = flagged,
     afterMillis = afterMillis,
     beforeMillis = beforeMillis,

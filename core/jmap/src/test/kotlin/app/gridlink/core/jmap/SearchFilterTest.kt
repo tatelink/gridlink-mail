@@ -133,4 +133,9 @@ class SearchFilterTest {
             searchFilter(SearchQuery(text = "invoice"), inMailboxId = "trash").toString(),
         )
     }
+
+    @Test fun `text in the message is a body condition of its own`() {
+        assertEquals("""{"body":"rent"}""", searchFilter(SearchQuery(body = " rent ")).toString())
+        assertEquals(false, SearchQuery(body = "rent").isEmpty())
+    }
 }

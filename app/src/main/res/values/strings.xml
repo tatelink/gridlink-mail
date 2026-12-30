@@ -572,7 +572,7 @@
     <string name="settings_account_move_bottom">Move to bottom</string>
     <string name="settings_account_open_settings">Account settings</string>
     <string name="settings_show_all_inboxes">Show \"All inboxes\" in the menu</string>
-    <string name="settings_show_all_inboxes_summary">One list with every account\'s inbox. Turn off to see one account at a time.</string>
+    <string name="settings_show_all_inboxes_summary">One list with every inbox you pick below.</string>
     <string name="inbox_all_inboxes_open">Open All inboxes</string>
     <string name="inbox_all_inboxes_hide">Hide All inboxes</string>
     <string name="inbox_all_inboxes_actions">All inboxes options</string>
@@ -1725,4 +1725,33 @@
     <string name="gl_cal_guests_summary_declined">%1$d declined</string>
     <string name="gl_cal_guests_summary_waiting">%1$d waiting</string>
     <string name="gl_cal_invite_reply_recorded">Updated %1$s’s reply on your calendar.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">Sort mail</string>
+    <string name="gl_list_sort_hint">Remembered for each folder</string>
+    <string name="gl_list_sort_newest">Newest first</string>
+    <string name="gl_list_sort_oldest">Oldest first</string>
+    <string name="gl_list_sort_sender">Sender, A to Z</string>
+    <string name="gl_list_sort_starred">Starred first</string>
+    <string name="gl_list_sort_unread">Unread first</string>
+    <string name="gl_list_sort_newest_short">Newest</string>
+    <string name="gl_list_sort_oldest_short">Oldest</string>
+    <string name="gl_list_sort_sender_short">Sender</string>
+    <string name="gl_list_sort_rest">Everything else</string>
+    <string name="gl_list_filter_subject">Subject</string>
+    <string name="gl_list_filter_any_subject">Any subject</string>
+    <string name="gl_list_filter_text">Text in the message</string>
+    <string name="gl_list_filter_any_text">Any text</string>
+    <string name="gl_list_filter_subject_chip">Subject: %1$s</string>
+    <string name="gl_list_filter_text_chip">Text: %1$s</string>
+    <string name="gl_thread_move_find">Find a folder</string>
+    <string name="gl_thread_move_recent">Recent</string>
+    <string name="gl_thread_move_all">All folders</string>
+    <string name="gl_thread_move_none_found">No folder with that name</string>
+    <string name="settings_included_accounts">Included accounts</string>
+    <string name="settings_included_last">At least one account stays on</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d folder</item>
+        <item quantity="other">%1$d folders</item>
+    </plurals>
 </resources>
