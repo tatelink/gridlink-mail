@@ -60,6 +60,16 @@ class ImapClient {
     fun openSession(config: MailServerConfig, connectTimeoutMs: Int = 0): ImapSession {
         val timeout = connectTimeoutMs.coerceAtLeast(0)
         val plain = Socket()
+        return try {
+            openOn(plain, config, timeout)
+        } catch (failure: Throwable) {
+            // Nobody else holds it yet: left open, every failed attempt would keep one.
+            runCatching { plain.close() }
+            throw failure
+        }
+    }
+
+    private fun openOn(plain: Socket, config: MailServerConfig, timeout: Int): ImapSession {
         plain.connect(InetSocketAddress(config.host, config.port), timeout)
         val socket = when (config.security) {
             MailSecurity.TLS ->
@@ -1158,6 +1168,9 @@ internal const val IDLE_DONE_READ_MS = 30_000
 
 /** How long the SELECT before the first IDLE may take. */
 internal const val IDLE_SELECT_READ_MS = 30_000
+
+/** How long a push connection may take to connect, and each answer up to its login. */
+internal const val IDLE_OPEN_MS = 30_000
 
 private const val NANOS_PER_MILLI = 1_000_000L
 

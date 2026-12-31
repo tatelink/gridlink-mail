@@ -7,6 +7,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -228,6 +230,39 @@ class IdleSeesADeadConnectionTest {
             )
             try {
                 assertTrue(closed.await(500 + LOGOUT_COURTESY_MS + MARGIN_MS, TimeUnit.MILLISECONDS))
+            } finally {
+                closeOffThread(connection)
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `a server that takes the connection and never greets is a lost connection, and is let go`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val closed = CountDownLatch(1)
+            val connection = ImapIdleConnection(
+                client = ImapClient(),
+                config = MailServerConfig(
+                    host = silent.inetAddress.hostAddress!!,
+                    port = silent.localPort,
+                    security = MailSecurity.NONE,
+                    username = "u",
+                    password = "p",
+                ),
+                mailbox = "INBOX",
+                onChanged = {},
+                onClosed = { closed.countDown() },
+                openMs = 500,
+            )
+            try {
+                silent.accept().use { peer ->
+                    assertTrue(
+                        "still waiting for the greeting of a server that says nothing",
+                        closed.await(500 + MARGIN_MS, TimeUnit.MILLISECONDS),
+                    )
+                    peer.soTimeout = 5_000
+                    assertEquals("the failed connection was left open", -1, peer.getInputStream().read())
+                }
             } finally {
                 closeOffThread(connection)
             }

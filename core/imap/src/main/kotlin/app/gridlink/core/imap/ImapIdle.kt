@@ -18,6 +18,7 @@ class ImapIdleConnection(
     private val idleWindowMs: Int = IDLE_REFRESH_MS,
     private val doneReadMs: Int = IDLE_DONE_READ_MS,
     private val selectReadMs: Int = IDLE_SELECT_READ_MS,
+    private val openMs: Int = IDLE_OPEN_MS,
 ) : Closeable {
     @Volatile private var running = true
 
@@ -30,7 +31,7 @@ class ImapIdleConnection(
 
     private fun run() {
         try {
-            val s = client.openSession(config)
+            val s = client.openSession(config, openMs)
             session = s
             s.withReadTimeout(selectReadMs) { s.select(mailbox) }
             held = true
