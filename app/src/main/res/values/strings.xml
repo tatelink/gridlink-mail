@@ -1117,6 +1117,7 @@
     <string name="gl_compose_preset_tonight">Tonight</string>
     <string name="gl_compose_quote_attribution">On %1$s at %2$s, %3$s &lt;%4$s&gt; wrote:</string>
     <string name="gl_compose_quote_attribution_undated">%1$s &lt;%2$s&gt; wrote:</string>
+    <string name="gl_compose_quote_edited">Edited text is sent without the original\'s formatting</string>
     <string name="gl_compose_forward_header">---------- Forwarded message ----------</string>
     <string name="gl_compose_forward_from">From: %1$s &lt;%2$s&gt;</string>
     <string name="gl_compose_forward_date">Date: %1$s</string>

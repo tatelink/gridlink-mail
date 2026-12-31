@@ -1,6 +1,7 @@
 package app.gridlink.ui.home
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Intent
@@ -875,9 +876,11 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                 emptyList()
             }
             val raw = if (everyAccount.size > 1) {
-                // 🔴 Support 12-28-2026 (Jimmy, 2.1.14): with All inboxes on, "All mail" searched
+                // 🔴 Support 12-28-2026 (2.1.14): with All inboxes on, "All mail" searched
                 // only the bound account, so a second account's folders never answered.
-                repo.search(everyAccount, query, SEARCH_LIMIT)
+                repo.searchProgressive(everyAccount, query, SEARCH_LIMIT) { partial ->
+                    onProgress(narrow(partial))
+                }
             } else if (q.folderId == null) {
                 repo.searchProgressive(credentials, query, SEARCH_LIMIT) { partial ->
                     onProgress(narrow(partial))
@@ -2752,20 +2755,27 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
                         uri,
                         // Not the declared type as it stands: a PDF sent as "octet-stream" reached
                         // apps that claim any file and cannot ask for its password.
-                        attachmentMimeType(part.type, part.name, MimeTypeMap.getSingleton()::getMimeTypeFromExtension),
+                        typeOf(part),
                     )
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                // A chooser, not a bare ACTION_VIEW: with no handler installed a bare intent throws
-                // and with several the picker is the right answer anyway. The chooser shows its own
-                // "no apps" sheet, so there is no failure branch to write here.
-                //
-                // unguarded: not a tap. The tap was handled above, where [openingAttachment] holds
-                // the second one back until this hand-off is made; there is no composition here to
-                // hang the shared leave guard on. Same reasoning, same latch, as the reader's own
-                // openAttachment, which this was written from.
-                app.startActivity(
-                    Intent.createChooser(view, text(R.string.gl_vm_open_with)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+                // The phone's own "Open with", which lists every app that can and offers "Always".
+                // The chooser left apps out that this one shows (support 12-31-2026) and asked again
+                // every time. It stays as the fallback: a bare intent throws when no app is
+                // installed, and the chooser says so itself.
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    // unguarded: not a tap. The tap was handled above, where [openingAttachment] holds
+                    // the second one back until this hand-off is made; there is no composition here to
+                    // hang the shared leave guard on. Same reasoning, same latch, as the reader's own
+                    // openAttachment, which this was written from.
+                    app.startActivity(view)
+                } catch (_: ActivityNotFoundException) {
+                    // unguarded: the same hand-off, second try.
+                    app.startActivity(
+                        Intent.createChooser(view, text(R.string.gl_vm_open_with))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
                 status(messageId, null)
             } catch (c: CancellationException) {
                 throw c
@@ -2785,6 +2795,10 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             }
         }
     }
+
+    /** The type an attachment is handed on as: the declared one, or the file name's when that says nothing. */
+    private fun typeOf(part: EmailBodyPart): String =
+        attachmentMimeType(part.type, part.name, MimeTypeMap.getSingleton()::getMimeTypeFromExtension)
 
     /**
      * Write the tapped attachment straight into the phone's Downloads folder.
@@ -2820,7 +2834,7 @@ class GridlinkMailViewModel(application: Application) : AndroidViewModel(applica
             try {
                 val bytes = repo.downloadAttachment(credentials, part, emailId)
                 val saved = withContext(Dispatchers.IO) {
-                    writeIntoDownloads(app.contentResolver, attachment.name, part.type, bytes)
+                    writeIntoDownloads(app.contentResolver, attachment.name, typeOf(part), bytes)
                 }
                 status(messageId, text(R.string.gl_vm_attachment_saved_downloads, saved))
             } catch (c: CancellationException) {

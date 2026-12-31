@@ -238,12 +238,94 @@ class ImapProgressiveSearchTest {
         val source = locate("core/data/src/main/kotlin/app/gridlink/core/data/mail/MailRepository.kt").readText()
         val start = source.indexOf("suspend fun search(credentials: AccountCredentials")
         check(start >= 0)
-        val end = source.indexOf("suspend fun search(accounts:", start)
+        val end = source.indexOf("suspend fun searchProgressive(", start)
         check(end > start)
         val branch = source.substring(start, end)
         val populateIdx = branch.indexOf("ensureImapMailboxesCached(credentials)")
         val knownIdx = branch.indexOf("val known = imapWholeAccountSearchFolders(")
         assertTrue("search must ensure IMAP folders are cached before reading searchOrder", populateIdx in 1..<knownIdx)
+    }
+
+    @Test
+    fun `a folder that takes the connection down costs neither its answer nor the ones after it`() = runBlocking {
+        MultiConnectionImap { connIndex, tag, line, state ->
+            when {
+                line.startsWith("SELECT") -> {
+                    state.selected = line.removePrefix("SELECT ").trim('"')
+                    selectOk(tag)
+                }
+                line.startsWith("UID SEARCH") -> when {
+                    connIndex == 1 && state.selected == "Big" -> error("the server hangs up")
+                    state.selected == "Invoice" -> "* SEARCH $NEWER_UID\r\n$tag OK search done\r\n"
+                    else -> "* SEARCH\r\n$tag OK search done\r\n"
+                }
+                line.startsWith("UID FETCH") ->
+                    fetchHit(tag, NEWER_UID, "Wed, 17 Jun 2026 16:00:00 +0000", "Your bill")
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            val hits = newService().search(
+                credentials = server.credentials,
+                mailboxIds = listOf("INBOX", "Big", "Invoice"),
+                criteria = ImapSearchCriteria(text = "invoice"),
+                requireAttachment = false,
+                limit = SEARCH_LIMIT,
+            )
+            assertEquals(listOf("Your bill"), hits.messages.map { it.subject })
+            assertTrue("every folder answered in the end", hits.complete)
+        }
+    }
+
+    @Test
+    fun `names and subjects of every folder are asked before the full text of any`() = runBlocking {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        MultiConnectionImap { _, tag, line, state ->
+            when {
+                line.startsWith("SELECT") -> {
+                    state.selected = line.removePrefix("SELECT ").trim('"')
+                    selectOk(tag)
+                }
+                line.startsWith("UID SEARCH") -> {
+                    asked += state.selected + if ("TEXT" in line) " text" else " headers"
+                    "* SEARCH\r\n$tag OK search done\r\n"
+                }
+                else -> "$tag OK done\r\n"
+            }
+        }.use { server ->
+            newService().search(
+                credentials = server.credentials,
+                mailboxIds = listOf("A", "B"),
+                criteria = ImapSearchCriteria(text = "x"),
+                requireAttachment = false,
+                limit = SEARCH_LIMIT,
+            )
+            assertEquals(listOf("A headers", "B headers", "A text", "B text"), asked.toList())
+        }
+    }
+
+    @Test
+    fun `one account's hits show while another is still looking`() = runBlocking {
+        val seen = CompletableDeferred<Unit>()
+        val shown = mutableListOf<List<String?>>()
+        val whole = searchAccountsProgressively(
+            accountIds = listOf("slow", "quick", "broken"),
+            limit = SEARCH_LIMIT,
+            onProgress = { partial ->
+                assertFalse(partial.complete)
+                shown += partial.emails.map { it.accountId }
+                if (partial.emails.isNotEmpty()) seen.complete(Unit)
+            },
+            onAccountFailed = { id, _ -> assertEquals("broken", id) },
+        ) { id, _ ->
+            when (id) {
+                "slow" -> withTimeout(SEARCH_TIMEOUT_MS) { seen.await() }
+                "broken" -> error("no such host")
+            }
+            MailSearchResult(listOf(app.gridlink.core.jmap.model.Email(id = "$id-1")))
+        }
+        assertEquals(listOf<String?>("quick"), shown.first { it.isNotEmpty() })
+        assertEquals(setOf<String?>("slow", "quick"), whole.emails.map { it.accountId }.toSet())
+        assertFalse("an account that failed must not pass for one without a match", whole.complete)
     }
 
     private fun newService(

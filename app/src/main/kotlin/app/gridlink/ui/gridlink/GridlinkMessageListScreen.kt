@@ -957,7 +957,19 @@ fun GridlinkMessageListScreen(
     // folded screen leaves exactly one letter and a "…", a shape that reads as a rendering fault
     // rather than as a title making room.
     var searchOpen by remember { mutableStateOf(initialSearchExpanded) }
-    val searchActive = activeQuery.isNotEmpty() || (searchOpen && filter.hasTyped)
+    // A typed filter narrows the inbox; this is its switch to all mail, which only a search reaches.
+    var filterEverywhere by rememberSaveable { mutableStateOf(false) }
+    val filterSwitch = mail != null && filter.hasTyped && !searchOpen && activeQuery.isEmpty()
+    LaunchedEffect(filterSwitch) { if (!filterSwitch) filterEverywhere = false }
+    LaunchedEffect(filterEverywhere) { if (filterEverywhere) onSearchOpenChange(true) }
+    val lookEverywhere: (Boolean) -> Unit = { everywhere ->
+        filterEverywhere = everywhere
+        onSelectedIdsChange(emptySet())
+        if (everywhere) onSearchQuery("", null)
+        onSearchOpenChange(everywhere)
+    }
+    val searchActive = activeQuery.isNotEmpty() || (searchOpen && filter.hasTyped) ||
+        (filterSwitch && filterEverywhere)
 
     // What a tick can land on, which is whatever list is on screen: the results while a search is
     // up, the inbox otherwise. Select all over a search must never reach mail it did not find.
@@ -1129,6 +1141,13 @@ fun GridlinkMessageListScreen(
         // as a row of the list. Full width, unlike the row dividers, because nothing is indented
         // past it.
         GridlinkRowDivider(startInset = 0.dp)
+        if (filterSwitch) {
+            GridlinkScopeSwitch(
+                here = stringResource(if (inboxId == null) R.string.inbox_all_inboxes else R.string.folder_inbox),
+                isHere = !filterEverywhere,
+                onChange = { here -> lookEverywhere(!here) },
+            )
+        }
         Box(
             modifier = Modifier
                 // ⚠️ weight, not fillMaxSize: this Box is a Column child now, and a child that asks
@@ -1216,7 +1235,8 @@ fun GridlinkMessageListScreen(
                     search = found,
                     gutter = gutter,
                     currentId = currentId,
-                    scope = inboxId?.let { id ->
+                    // A filter without a search has the switch above, over the list as well.
+                    scope = inboxId?.takeIf { !filterSwitch }?.let { id ->
                         GridlinkSearchScope(id, stringResource(R.string.folder_inbox), searchHere) { here ->
                             searchHere = here
                             onSearchQuery(searchQuery, id.takeIf { here })
@@ -1671,6 +1691,28 @@ private fun gridlinkSampleSearch(
     },
 )
 
+/** [here], or all mail: the one switch a search and a typed filter share. */
+@Composable
+private fun GridlinkScopeSwitch(here: String, isHere: Boolean, onChange: (here: Boolean) -> Unit) {
+    GridlinkPillTrack(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = GridlinkSpacing.s16)
+            .padding(top = GridlinkSpacing.s12),
+    ) {
+        val choices = listOf(here to true, stringResource(R.string.folder_all) to false)
+        choices.forEach { (label, choice) ->
+            GridlinkPillChoice(
+                label = label,
+                active = isHere == choice,
+                onClick = { onChange(choice) },
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 /** The switch over a search's results: the folder the search was opened in, or all mail. */
 @Immutable
 internal data class GridlinkSearchScope(
@@ -1701,23 +1743,7 @@ internal fun GridlinkSearchResults(
 ) {
     Column(Modifier.fillMaxSize()) {
         if (scope != null) {
-            GridlinkPillTrack(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = GridlinkSpacing.s16)
-                    .padding(top = GridlinkSpacing.s12),
-            ) {
-                val choices = listOf(scope.folderName to true, stringResource(R.string.folder_all) to false)
-                choices.forEach { (label, here) ->
-                    GridlinkPillChoice(
-                        label = label,
-                        active = scope.here == here,
-                        onClick = { scope.onChange(here) },
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                    )
-                }
-            }
+            GridlinkScopeSwitch(here = scope.folderName, isHere = scope.here, onChange = scope.onChange)
         }
         Box(Modifier.weight(1f)) {
             GridlinkSearchAnswer(

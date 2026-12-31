@@ -95,7 +95,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -4546,51 +4545,6 @@ class MailRepository(
     }
 
     /**
-     * Unified search across several accounts (the unified-inbox / dedicated-search case).
-     * Each account's [search] runs in parallel; every hit is tagged with its local
-     * accountId so results open in the right account and show the right account colour.
-     *
-     * An account that fails is skipped so one unreachable account doesn't sink the search — but
-     * it is LOGGED and it makes the answer incomplete, rather than being passed off as the whole
-     * result: an account vanishing without a trace is indistinguishable, on screen, from an
-     * account that simply holds no match.
-     *
-     * Results are merged fairly per account, de-duplicated, sorted newest-first and capped at
-     * [limit] — see [mergeAccountSearches].
-     */
-    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 100): MailSearchResult {
-        if (query.isEmpty() || accounts.isEmpty()) return MailSearchResult(emptyList())
-        if (accounts.size == 1) {
-            val only = accounts.first()
-            val one = search(only, query, limit)
-            return one.copy(emails = one.emails.map { it.copy(accountId = only.id) })
-        }
-        val perAccount = coroutineScope {
-            accounts.map { credentials ->
-                async {
-                    runCatching {
-                        val hits = search(credentials, query, limit)
-                        hits.copy(emails = hits.emails.map { it.copy(accountId = credentials.id) })
-                    }.onFailure { error ->
-                        // Cancellation (a new keystroke, the screen closing) is not a failure and
-                        // must keep propagating — runCatching catches it like any other throwable.
-                        if (error is CancellationException) throw error
-                        // The account id is a local UUID and the message never carries the
-                        // credential (see AccountStore's warning): this is the only trace a
-                        // dropped account leaves, so it must exist.
-                        android.util.Log.w(
-                            "MailSearch",
-                            "account ${credentials.id} dropped from unified search: " +
-                                "${error.javaClass.simpleName}: ${error.message}",
-                        )
-                    }.getOrDefault(MailSearchResult(emptyList(), complete = false))
-                }
-            }.awaitAll()
-        }
-        return mergeAccountSearches(perAccount, limit)
-    }
-
-    /**
      * Progressive whole-account search: on IMAP, emits cumulative [MailSearchResult] snapshots via
      * [onProgress] after each folder that produces matches so a 50-100+ subfolder mailbox starts
      * showing server hits immediately instead of waiting for the entire folder walk to finish.
@@ -4623,6 +4577,24 @@ class MailRepository(
             emails = hits.messages.map { it.toEmail() },
             complete = imapSearchComplete(known, hits.complete, hits.messages.size, limit),
         )
+    }
+
+    /** [searchProgressive] over several accounts: each one's hits show as they come, whoever is slow. */
+    suspend fun searchProgressive(
+        accounts: List<AccountCredentials>,
+        query: SearchQuery,
+        limit: Int = 50,
+        onProgress: suspend (MailSearchResult) -> Unit,
+    ): MailSearchResult = searchAccountsProgressively(
+        accountIds = accounts.map { it.id },
+        limit = limit,
+        onProgress = onProgress,
+        onAccountFailed = { id, error ->
+            // The account id is a local UUID and the message never carries the credential.
+            android.util.Log.w("MailSearch", "account $id dropped from search: ${error.message}")
+        },
+    ) { accountId, onPartial ->
+        searchProgressive(accounts.first { it.id == accountId }, query, limit, onPartial)
     }
 
     /** Populate `mailboxDao` on a dedicated connection if an IMAP account's folder list was never synced. */
@@ -6201,7 +6173,7 @@ class MailRepository(
         if (credentials.protocol == MailProtocol.IMAP) {
             val (mb, uid) = imapTarget(emailId) ?: error("Couldn't locate the message.")
             val section = part.partId ?: error("Attachment has no section.")
-            return imap.fetchAttachment(credentials, mb, uid, section, part.encoding)
+            return imap.fetchAttachment(credentials, mb, uid, section, part.encoding, part.size)
         }
         val ctx = connect(credentials)
         val blobId = part.blobId ?: error("Attachment has no blob.")

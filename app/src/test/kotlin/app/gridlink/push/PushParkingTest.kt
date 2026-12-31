@@ -55,7 +55,7 @@ class PushParkingTest {
         val parked = mutableMapOf("login" to 1)
         assertTrue(isCarriedByParkedLogin("sub", carriedBy, parked))
 
-        resetArmState(connections, carriedBy, parked)
+        resetArmState(connections, carriedBy, parked, mutableMapOf())
 
         assertEquals(emptyMap<String, Int>(), parked)
         assertEquals(emptyMap<String, Handle>(), connections)

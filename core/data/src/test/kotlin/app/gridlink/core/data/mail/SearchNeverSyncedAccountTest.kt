@@ -126,7 +126,7 @@ class SearchNeverSyncedAccountTest {
         val source = locate("core/data/src/main/kotlin/app/gridlink/core/data/mail/MailRepository.kt").readText()
         val start = source.indexOf("suspend fun search(credentials: AccountCredentials")
         check(start >= 0) { "MailRepository no longer declares search(credentials, query, limit)" }
-        val end = source.indexOf("suspend fun search(accounts:", start)
+        val end = source.indexOf("suspend fun searchProgressive(", start)
         check(end > start) { "MailRepository no longer declares the unified search(accounts, …) after it" }
         return source.substring(start, end)
     }

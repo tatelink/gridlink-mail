@@ -13,7 +13,10 @@ import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-class ImapException(message: String) : Exception(message)
+open class ImapException(message: String) : Exception(message)
+
+/** The connection is gone, as opposed to the server answering no: nothing more can be asked on it. */
+class ImapConnectionLost(message: String) : ImapException(message)
 
 /**
  * The selected mailbox has been renumbered: its UIDVALIDITY is no longer the one the caller's
@@ -93,6 +96,9 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
     private var output: OutputStream = socket.outputStream
     private var tagN = 0
 
+    /** The IDLE under way, for the thread that asks for its end. */
+    @Volatile private var idleCycle: IdleCycle? = null
+
     /**
      * What the server says it supports, learned once and kept for the life of the session,
      * `null` until then. See [capabilities].
@@ -163,7 +169,7 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
         while (true) {
             val resp = input.readResponse()
             if (resp.isEmpty()) {
-                if (socket.isClosed) throw ImapException("Connection closed")
+                if (socket.isClosed) throw ImapConnectionLost("Connection closed")
                 continue
             }
             when (resp[0]) {
@@ -231,7 +237,7 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
             // or this loop would no longer recognise its own answer and would read forever.
             val resp = input.readResponse(budget.coerceAtLeast(STATUS_LINE_TOKENS))
             if (resp.isEmpty()) {
-                if (socket.isClosed) throw ImapException("Connection closed")
+                if (socket.isClosed) throw ImapConnectionLost("Connection closed")
                 continue
             }
             when (resp[0]) {
@@ -251,53 +257,127 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
     }
 
     /**
-     * Run one IMAP IDLE cycle on the selected mailbox: wait up to [timeoutMs] for the
-     * server to report a change. Returns true if new mail arrived (an untagged EXISTS or
-     * RECENT), false on the keep-alive timeout. Always ends IDLE (DONE) and consumes the
-     * tagged result before returning, so the caller can immediately IDLE again.
+     * One IMAP IDLE cycle on the selected mailbox: true when new mail was announced (`EXISTS`, `RECENT`),
+     * also while the cycle was ending, false when [timeoutMs] passed or [requestIdleEnd] ended it.
+     *
+     * Throws when the server does not take the command up, ends it itself, or leaves the exit
+     * unanswered for [doneReadMs]. A link that died without a word shows nowhere else, and a watch
+     * sitting on one is mail that never rings (from upstream Sterna, #310).
      */
-    fun idle(timeoutMs: Int): Boolean {
-        val tag = "a${++tagN}"
-        output.write("$tag IDLE\r\n".toByteArray(Charsets.UTF_8))
-        output.flush()
-        val previousTimeout = socket.soTimeout
-        socket.soTimeout = timeoutMs
-        var changed = false
+    fun idle(timeoutMs: Int, doneReadMs: Int = IDLE_DONE_READ_MS): Boolean {
+        val foundTimeout = socket.soTimeout
+        val cycle = IdleCycle()
+        var answered = false
         try {
-            while (true) {
-                val resp = try {
-                    input.readResponse()
-                } catch (_: java.net.SocketTimeoutException) {
-                    break // keep-alive window elapsed — refresh IDLE
-                }
-                if (resp.isEmpty()) {
-                    if (socket.isClosed) throw ImapException("Connection closed during IDLE")
-                    continue
-                }
-                // Untagged "* <n> EXISTS" / "* <n> RECENT" announce new mail.
-                val kind = resp.getOrNull(2)
-                if (kind == "EXISTS" || kind == "RECENT") {
-                    changed = true
-                    break
-                }
-                // "+ idling" continuation and other status updates: keep waiting.
+            idleCycle = cycle
+            val tag = "a${++tagN}"
+            output.write("$tag IDLE\r\n".toByteArray(Charsets.UTF_8))
+            output.flush()
+            val changed = try {
+                awaitIdleWake(tag, cycle, timeoutMs, doneReadMs)
+            } catch (waiting: Throwable) {
+                if (cycle.claimDone()) runCatching { endIdle(tag, doneReadMs, writesDone = true) }
+                throw waiting
             }
+            val woke = changed.woke or
+                (!changed.ended && endIdle(tag, doneReadMs, writesDone = cycle.claimDone()))
+            answered = true
+            return woke
         } finally {
-            socket.soTimeout = previousTimeout
-            // End IDLE and drain to its tagged completion so the stream is clean.
-            runCatching {
-                output.write("DONE\r\n".toByteArray(Charsets.UTF_8))
-                output.flush()
-                while (true) {
-                    val resp = input.readResponse()
-                    if (resp.isEmpty()) {
-                        if (socket.isClosed) break else continue
-                    }
-                    if (resp[0] == tag) break
-                }
-            }
+            idleCycle = null
+            cycle.finish(answered)
+            runCatching { socket.soTimeout = foundTimeout }
         }
-        return changed
+    }
+
+    /** What the wait inside IDLE saw: new mail or not, and whether the command is already over. */
+    private class IdleWait(val woke: Boolean, val ended: Boolean)
+
+    private fun awaitIdleWake(tag: String, cycle: IdleCycle, timeoutMs: Int, doneReadMs: Int): IdleWait {
+        val early = awaitIdleGrant(tag, cycle, minOf(timeoutMs, doneReadMs))
+        // Mail announced ahead of the "+" waited for it: no DONE may precede it.
+        if (early.woke || early.ended) return early
+        socket.soTimeout = timeoutMs
+        var woke = false
+        while (!woke) {
+            val resp = try {
+                input.readResponse()
+            } catch (_: java.net.SocketTimeoutException) {
+                break // keep-alive window elapsed: refresh IDLE
+            }
+            if (endedIdle(tag, cycle, resp)) return IdleWait(woke = false, ended = true)
+            woke = announcesMail(resp)
+        }
+        return IdleWait(woke, ended = false)
+    }
+
+    /** Wait for the "+" that lets IDLE begin, [grantMs] in all however many other lines come first. */
+    private fun awaitIdleGrant(tag: String, cycle: IdleCycle, grantMs: Int): IdleWait {
+        val grantBy = System.nanoTime() + grantMs * NANOS_PER_MILLI
+        var woke = false
+        while (!cycle.isGranted) {
+            val leftMs = (grantBy - System.nanoTime()) / NANOS_PER_MILLI
+            val resp = try {
+                if (leftMs <= 0) throw java.net.SocketTimeoutException()
+                socket.soTimeout = leftMs.toInt()
+                input.readResponse()
+            } catch (_: java.net.SocketTimeoutException) {
+                throw idleNotGranted(grantMs)
+            }
+            if (endedIdle(tag, cycle, resp)) return IdleWait(woke, ended = true)
+            if (resp.firstOrNull() == "+") cycle.grant()
+            woke = woke || announcesMail(resp)
+        }
+        return IdleWait(woke, ended = false)
+    }
+
+    /** True when [resp] completes the IDLE as asked. A server that ends or refuses it itself is a failure. */
+    private fun endedIdle(tag: String, cycle: IdleCycle, resp: List<Any?>): Boolean {
+        if (resp.isEmpty() && socket.isClosed) throw ImapConnectionLost("Connection closed during IDLE")
+        if (resp.firstOrNull() != tag) return false
+        if (cycle.completeUnasked()) {
+            throw ImapException("IDLE ended by the server: ${resp.drop(1).joinToString(" ")}")
+        }
+        return true
+    }
+
+    private fun idleNotGranted(waitedMs: Int): ImapException {
+        abort()
+        return ImapConnectionLost("IDLE was not granted in ${waitedMs}ms")
+    }
+
+    /** Leave IDLE and read to its completion, so the stream is clean. True when mail came in meanwhile. */
+    private fun endIdle(tag: String, doneReadMs: Int, writesDone: Boolean): Boolean {
+        var announced = false
+        try {
+            socket.soTimeout = doneReadMs
+            if (writesDone) sendDone()
+            while (true) {
+                val resp = input.readResponse()
+                if (resp.isEmpty() && socket.isClosed) throw ImapConnectionLost("Connection closed")
+                if (resp.firstOrNull() == tag) return announced
+                if (announcesMail(resp)) announced = true
+            }
+        } catch (e: Exception) {
+            throw ImapConnectionLost("IDLE did not end: ${e.message ?: e.javaClass.simpleName}").apply { initCause(e) }
+        }
+    }
+
+    private fun sendDone() {
+        output.write("DONE\r\n".toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
+    /** Untagged "* <n> EXISTS" / "* <n> RECENT" announce new mail. */
+    private fun announcesMail(resp: List<Any?>): Boolean = resp.getOrNull(2).let { it == "EXISTS" || it == "RECENT" }
+
+    /** End the IDLE cycle now, from another thread: the way to find out whether the link is alive. */
+    internal fun requestIdleEnd(answerMs: Int): CycleEnd {
+        val cycle = idleCycle?.takeIf { it.claimDone() } ?: return CycleEnd.BUSY
+        val written = runCatching { sendDone() }.isSuccess
+        if (written && cycle.awaitAnswer(answerMs)) return CycleEnd.ANSWERED
+        abort()
+        return CycleEnd.DROPPED
     }
 
     /**
@@ -681,23 +761,25 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
     }
 
     /** Raw content of one MIME section (e.g. an attachment), still transfer-encoded. */
-    fun fetchSection(uid: Long, section: String): String {
-        val result = command("UID FETCH $uid (BODY.PEEK[$section])")
-        val fetch = result.untagged.firstOrNull { it.getOrNull(2) == "FETCH" } ?: return ""
-        @Suppress("UNCHECKED_CAST")
-        val items = fetch.getOrNull(3) as? List<Any?> ?: return ""
-        val idx = items.indexOfFirst { it is String && it.startsWith("BODY", true) }
-        return (items.getOrNull(idx + 1) as? String).orEmpty()
-    }
+    fun fetchSection(uid: Long, section: String): String =
+        command("UID FETCH $uid (BODY.PEEK[$section])").bodyItem()
 
     /** Raw RFC822 source of a message, for parsing the body/attachments. */
-    fun fetchSource(uid: Long): String {
-        val result = command("UID FETCH $uid (BODY.PEEK[])")
-        val fetch = result.untagged.firstOrNull { it.getOrNull(2) == "FETCH" } ?: return ""
-        @Suppress("UNCHECKED_CAST")
-        val items = fetch.getOrNull(3) as? List<Any?> ?: return ""
-        val idx = items.indexOfFirst { it is String && it.startsWith("BODY", true) }
-        return (items.getOrNull(idx + 1) as? String).orEmpty()
+    fun fetchSource(uid: Long): String = command("UID FETCH $uid (BODY.PEEK[])").bodyItem()
+
+    /**
+     * The body in the answer, "" when it carries none. Every FETCH line is looked at: a server may
+     * slip in one about flags first, and that one has no body.
+     */
+    private fun ImapResult.bodyItem(): String {
+        val bodies = untagged.asSequence()
+            .filter { it.getOrNull(2) == "FETCH" }
+            .mapNotNull { it.getOrNull(3) as? List<*> }
+            .mapNotNull { items ->
+                val at = items.indexOfFirst { it is String && it.startsWith("BODY", true) }
+                if (at < 0) null else items.getOrNull(at + 1) as? String
+            }
+        return bodies.firstOrNull { it.isNotEmpty() }.orEmpty()
     }
 
     fun setFlag(uid: Long, flag: String, set: Boolean) {
@@ -810,6 +892,7 @@ class ImapSession(@Volatile private var socket: Socket) : Closeable {
      * thread is blocked in a read: closing the socket is what makes that read return.
      */
     fun abort() {
+        idleCycle?.finish(false)
         runCatching { socket.close() }
     }
 
@@ -1069,6 +1152,14 @@ private const val UID_SET_CHUNK = 200
  * round trip and a dead one never will. Same name and value as upstream Sterna.
  */
 private const val LOGOUT_READ_BUDGET_MS = 5_000
+
+/** How long the server may take to answer the end of an IDLE, or to take one up. */
+internal const val IDLE_DONE_READ_MS = 30_000
+
+/** How long the SELECT before the first IDLE may take. */
+internal const val IDLE_SELECT_READ_MS = 30_000
+
+private const val NANOS_PER_MILLI = 1_000_000L
 
 /** Tokens always readable on a line, however spent a caller's token budget is: enough for a
  *  tagged status line (`a12 NO [BADCHARSET] …`) to stay recognisable. */

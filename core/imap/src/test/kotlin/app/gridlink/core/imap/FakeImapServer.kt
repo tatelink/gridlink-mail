@@ -44,6 +44,8 @@ internal class FakeImapServer(
      * which is the state the IDLE defect lives in.
      */
     private val cutDelayMs: Long = 0,
+    /** False for a link dropped without a word: no EOF ever comes, only silence. */
+    private val halfClosesAfterCut: Boolean = true,
     /**
      * ⛔ LAST on purpose, and it must stay last: every existing call site writes
      * `FakeImapServer { tag, line -> … }`, and a trailing lambda binds to the LAST parameter.
@@ -101,8 +103,10 @@ internal class FakeImapServer(
                     partial.forEach { writer.write("$it\r\n") }
                     writer.flush()
                     if (cutDelayMs > 0) Thread.sleep(cutDelayMs)
-                    runCatching { socket.shutdownOutput() }
-                    runCatching { socket.soTimeout = QUIET_MS }
+                    if (halfClosesAfterCut) {
+                        runCatching { socket.shutdownOutput() }
+                        runCatching { socket.soTimeout = QUIET_MS }
+                    }
                     while (true) {
                         val after = runCatching { reader.readLine() }.getOrNull() ?: break
                         commands.add(after.substringAfter(' ')) // tag stripped, as above: see [cutAfter]

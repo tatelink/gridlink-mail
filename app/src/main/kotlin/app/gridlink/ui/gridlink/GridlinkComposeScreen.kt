@@ -7,6 +7,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -74,9 +74,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
@@ -279,6 +281,8 @@ fun GridlinkComposeScreen(
     var seededSignature by remember(sessionKey, draft) { mutableStateOf(initialEdits.seededSignature) }
     var signatureEvaluated by remember(sessionKey, draft) { mutableStateOf(initialEdits.signatureEvaluated) }
     var omitHtmlSignature by remember(sessionKey, draft) { mutableStateOf(initialEdits.omitHtmlSignature) }
+    // Null while the quoted original stands as it came. See [GridlinkQuote.withText].
+    var quoteText by remember(sessionKey, draft) { mutableStateOf(initialEdits.quoteText) }
     val sigOnReplies by (settingsStore?.signatureOnReplies ?: flowOf(false))
         .collectAsState(initial = false)
     val sigDelimiter by (settingsStore?.signatureDelimiter ?: flowOf(true))
@@ -381,6 +385,7 @@ fun GridlinkComposeScreen(
             pictures = pictures,
             attachments = attachments,
             omitHtmlSignature = omitHtmlSignature,
+            quoteText = quoteText,
             seededSignature = seededSignature,
             signatureEvaluated = signatureEvaluated,
             focused = focused,
@@ -920,6 +925,7 @@ fun GridlinkComposeScreen(
                 recipientQuery = if (typed == null) query.text else "",
                 subject = subject.text,
                 body = body.text,
+                quoted = draft.quoted?.withText(quoteText),
                 attachments = attachments,
                 bodySpans = bodySpans,
                 pictures = pictures,
@@ -957,7 +963,8 @@ fun GridlinkComposeScreen(
             pictures == draft.pictures &&
             attachments == draft.attachments &&
             from == draft.from &&
-            omitHtmlSignature == draft.omitHtmlSignature
+            omitHtmlSignature == draft.omitHtmlSignature &&
+            (quoteText == null || quoteText == draft.quoted?.text)
         if (untouched) return null
         val request = sendRequest()
         val content = request.draft
@@ -1485,7 +1492,18 @@ fun GridlinkComposeScreen(
                         )
                     }
 
-                    draft.quoted?.let { quote -> GridlinkQuotedBlock(quote) }
+                    draft.quoted?.let { quote ->
+                        GridlinkQuotedBlock(
+                            quote = quote,
+                            text = quoteText ?: quote.text,
+                            onTextChange = { typed ->
+                                if (quoteText == null && typed != quote.text) {
+                                    Toast.makeText(context, R.string.gl_compose_quote_edited, Toast.LENGTH_LONG).show()
+                                }
+                                quoteText = typed
+                            },
+                        )
+                    }
                     attachments.forEach { attachment ->
                         GridlinkAttachmentRow(
                             attachment = attachment,
@@ -2722,13 +2740,15 @@ private fun gridlinkHighlight(text: String, match: String, accent: Color) = buil
  * arrangement that file exists to avoid. What is on screen is therefore an accurate preview of the
  * quote's CONTENT and not of its typography.
  *
- * Not editable, and not deletable either. The one thing a reader does to a quote in other clients is
- * trim it, which needs the quote to be part of the body text; that is the same change as rich-text
- * compose over the whole body, and this lands first.
+ * Its text can be edited where it stands, to take something out before it goes on to someone else
+ * (support 12-31-2026). Untouched it leaves with the original's formatting; changed, as plain text,
+ * because the HTML cannot follow the change. See [GridlinkQuote.withText].
  */
 @Composable
 private fun GridlinkQuotedBlock(
     quote: GridlinkQuote,
+    text: String,
+    onTextChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GridlinkTheme.colors
@@ -2744,30 +2764,23 @@ private fun GridlinkQuotedBlock(
             style = GridlinkType.metadata,
             color = colors.textSecondary,
         )
-        // 🔴 [IntrinsicSize.Min] on the Row, or the rule beside the text has no height to fill: this
-        // sits in a vertically scrolling column, where the incoming max height is unbounded and a
-        // bare `fillMaxHeight` measures against infinity.
-        Row(
+        // The rule IS the indent, and it is the one piece of the quote's own presentation worth
+        // reproducing: it is what every client draws, and it is what tells the eye where the
+        // reply stops without reading a word.
+        val rule = GridlinkDimens.hairline * 2
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            textStyle = GridlinkType.body.copy(color = colors.textSecondary),
+            cursorBrush = SolidColor(colors.accent),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier
-                .height(IntrinsicSize.Min)
-                .padding(top = GridlinkSpacing.s8),
-        ) {
-            // The rule IS the indent, and it is the one piece of the quote's own presentation worth
-            // reproducing: it is what every client draws, and it is what tells the eye where the
-            // reply stops without reading a word.
-            Box(
-                modifier = Modifier
-                    .width(GridlinkDimens.hairline * 2)
-                    .fillMaxHeight()
-                    .background(colors.divider),
-            )
-            Text(
-                text = quote.text,
-                style = GridlinkType.body,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(start = GridlinkSpacing.s12),
-            )
-        }
+                .fillMaxWidth()
+                .padding(top = GridlinkSpacing.s8)
+                .drawBehind { drawRect(colors.divider, size = Size(rule.toPx(), size.height)) }
+                .padding(start = rule + GridlinkSpacing.s12)
+                .testTag("compose-quote"),
+        )
     }
 }
 

@@ -1083,6 +1083,7 @@
     <string name="gl_compose_preset_tonight">Vanavond</string>
     <string name="gl_compose_quote_attribution">Op %1$s om %2$s schreef %3$s &lt;%4$s&gt;:</string>
     <string name="gl_compose_quote_attribution_undated">%1$s &lt;%2$s&gt; schreef:</string>
+    <string name="gl_compose_quote_edited">Bewerkte tekst wordt zonder de oorspronkelijke opmaak verzonden</string>
     <string name="gl_compose_forward_header">---------- Doorgestuurd bericht ----------</string>
     <string name="gl_compose_forward_from">Van: %1$s &lt;%2$s&gt;</string>
     <string name="gl_compose_forward_date">Datum: %1$s</string>
