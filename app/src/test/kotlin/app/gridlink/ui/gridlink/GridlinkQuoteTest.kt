@@ -249,4 +249,14 @@ class GridlinkQuoteTest {
         /** A Saturday afternoon in UTC, early enough in the evening to be the 7th in every US zone. */
         const val SAT_NOV_7 = "2026-11-07T16:40:00Z"
     }
+
+    @Test
+    fun `an edited quote leaves in both parts as it was edited`() {
+        val quote = GridlinkQuote("A wrote:", "<p>Price: <b>400</b></p><p>Thanks</p>", "Price: 400\nThanks")
+        val edited = quote.withText("Thanks & <bye>")
+        assertFalse("400" in gridlinkQuotedHtml("Hi", edited) || "400" in gridlinkQuotedPlain("Hi", edited))
+        assertTrue("Thanks &amp; &lt;bye&gt;" in gridlinkQuotedHtml("Hi", edited))
+        assertEquals(quote, quote.withText(null))
+        assertEquals("typed and put back is not a change", quote, quote.withText(quote.text))
+    }
 }

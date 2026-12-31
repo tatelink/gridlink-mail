@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Onderaan zetten</string>
     <string name="settings_account_open_settings">Accountinstellingen</string>
     <string name="settings_show_all_inboxes">“Alle postvakken IN” in het menu tonen</string>
-    <string name="settings_show_all_inboxes_summary">Eén lijst met het postvak IN van elk account. Zet uit om één account tegelijk te zien.</string>
+    <string name="settings_show_all_inboxes_summary">Eén lijst met elk postvak IN dat je kiest.</string>
     <string name="inbox_all_inboxes_open">Alle postvakken IN openen</string>
     <string name="inbox_all_inboxes_hide">Alle postvakken IN verbergen</string>
     <string name="inbox_all_inboxes_actions">Opties voor Alle postvakken IN</string>
@@ -1083,6 +1083,7 @@
     <string name="gl_compose_preset_tonight">Vanavond</string>
     <string name="gl_compose_quote_attribution">Op %1$s om %2$s schreef %3$s &lt;%4$s&gt;:</string>
     <string name="gl_compose_quote_attribution_undated">%1$s &lt;%2$s&gt; schreef:</string>
+    <string name="gl_compose_quote_edited">Bewerkte tekst wordt zonder de oorspronkelijke opmaak verzonden</string>
     <string name="gl_compose_forward_header">---------- Doorgestuurd bericht ----------</string>
     <string name="gl_compose_forward_from">Van: %1$s &lt;%2$s&gt;</string>
     <string name="gl_compose_forward_date">Datum: %1$s</string>
@@ -1687,4 +1688,33 @@
     <string name="gl_cal_guests_summary_declined">%1$d geweigerd</string>
     <string name="gl_cal_guests_summary_waiting">%1$d wachtend</string>
     <string name="gl_cal_invite_reply_recorded">Antwoord van %1$s bijgewerkt in je agenda.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">E-mail sorteren</string>
+    <string name="gl_list_sort_hint">Wordt per map onthouden</string>
+    <string name="gl_list_sort_newest">Nieuwste eerst</string>
+    <string name="gl_list_sort_oldest">Oudste eerst</string>
+    <string name="gl_list_sort_sender">Afzender, A tot Z</string>
+    <string name="gl_list_sort_starred">Met ster eerst</string>
+    <string name="gl_list_sort_unread">Ongelezen eerst</string>
+    <string name="gl_list_sort_newest_short">Nieuwste</string>
+    <string name="gl_list_sort_oldest_short">Oudste</string>
+    <string name="gl_list_sort_sender_short">Afzender</string>
+    <string name="gl_list_sort_rest">Al het andere</string>
+    <string name="gl_list_filter_subject">Onderwerp</string>
+    <string name="gl_list_filter_any_subject">Elk onderwerp</string>
+    <string name="gl_list_filter_text">Tekst in het bericht</string>
+    <string name="gl_list_filter_any_text">Elke tekst</string>
+    <string name="gl_list_filter_subject_chip">Onderwerp: %1$s</string>
+    <string name="gl_list_filter_text_chip">Tekst: %1$s</string>
+    <string name="gl_thread_move_find">Zoek een map</string>
+    <string name="gl_thread_move_recent">Recent</string>
+    <string name="gl_thread_move_all">Alle mappen</string>
+    <string name="gl_thread_move_none_found">Geen map met die naam</string>
+    <string name="settings_included_accounts">Opgenomen accounts</string>
+    <string name="settings_included_last">Minstens één account blijft aan</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d map</item>
+        <item quantity="other">%1$d mappen</item>
+    </plurals>
 </resources>

@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -14,6 +17,7 @@ import app.gridlink.core.data.account.AccountCredentials
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.mail.SignInFailure
 import app.gridlink.core.data.mail.classifySignInFailure
+import app.gridlink.net.ConnectivityWatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +26,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Foreground service holding JMAP EventSource (SSE) connections so new mail
@@ -45,13 +51,35 @@ class PushService : Service() {
 
     /**
      * Logins whose server has no EventSource to open: login id → the generation that found out. Left
-     * to the 30-minute poll until the next arm, rather than retried every [RECONNECT_DELAY_MS]
+     * to the 30-minute poll until the next arm, rather than retried forever
      * (GitHub #51: a login and a session fetch every five seconds, all day, for nothing).
      */
     private val parked = ConcurrentHashMap<String, Int>()
 
+    /** How often in a row each login's connection failed: what its next wait is worked out from. */
+    private val failures = ConcurrentHashMap<String, Int>()
+
+    /** Counts the time asleep too, which is most of what a push connection lives through. */
+    private val clock: () -> Long = SystemClock::elapsedRealtime
+
     @Volatile
     private var generation = 0
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private var connectivity: ConnectivityWatcher? = null
+
+    private val stayAwakeFor = reconnectHoldOn(this, clock) { Log.i(TAG, it) }
+
+    /** The alarm that finds a dead connection while the phone sleeps. See [WakeTick]. */
+    private val wake = wakeTickOn(
+        this,
+        scope,
+        generationNow = { generation },
+        connections = { connections },
+        isParked = { parked.containsKey(it) },
+        log = { Log.i(TAG, it) },
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -83,7 +111,20 @@ class PushService : Service() {
         } catch (e: RuntimeException) {
             Log.w(TAG, "startForeground refused; fallback poll carries delivery", e)
             stopSelf()
+            return
         }
+        connectivity = ConnectivityWatcher(this) { main.post { onNetworkBack() } }
+        connectivity?.start()
+    }
+
+    /** The network is back: connect again now, not at the end of a wait that began without one. */
+    private fun onNetworkBack() {
+        // Posted from the watcher's thread: this service may have been destroyed since.
+        if (instance !== this) return
+        val arm = networkArm(generation)
+        generation = arm.gen
+        Log.i(TAG, PushReconnect.networkArmLine(arm.gen))
+        scope.launch { reconnectAll(arm.gen, arm.userInitiated) }
     }
 
     /** Android 15+ FGS timeout (belt: specialUse should never receive one). Stop gracefully
@@ -106,7 +147,7 @@ class PushService : Service() {
     }
 
     private suspend fun reconnectAll(gen: Int, userInitiated: Boolean) {
-        resetArmState(connections, carriedBy, parked)
+        resetArmState(connections, carriedBy, parked, failures)
         val store = application.container.accountStore
         val up = application.container.unifiedPushManager
         // Only accounts set to Instant hold a connection; see [AccountStore.deliveryFor].
@@ -121,6 +162,7 @@ class PushService : Service() {
         val accounts = watched.filter {
             store.notificationsEnabled(it.id) && !up.isActive(it.id) && !store.authRejected(it.id)
         }
+        wake.arm(gen, imapLogins(accounts) { store.account(it)?.loginKey() })
         if (accounts.isEmpty()) {
             stopSelf()
             return
@@ -146,40 +188,39 @@ class PushService : Service() {
     private suspend fun watch(loginId: String, group: List<AccountCredentials>, gen: Int, userInitiated: Boolean) {
         if (gen != generation) return
         val repo = application.container.mailRepository
-        val currentId = application.container.accountStore.currentId()
-        val unified = PushController.unifiedInboxVisible
+        // The handle this arm ends up holding. onClosed fires on the transport's own thread.
+        val mine = AtomicReference<Closeable?>(null)
+        val heldSince = AtomicReference<Long?>(null)
+        val closed = AtomicBoolean(false)
         runCatching {
-            // Seed/announce baselines for every account in the group. The silent reseed is decided
-            // per ACCOUNT, not per arm: one arm covers every watched account, but only the inbox on
-            // screen may be swallowed silently (see [shouldResetBaseline]). Everything else diffs —
-            // on a reconnect, and for the accounts the user is not looking at, that is what
-            // announces the mail that arrived during the gap.
-            group.forEach { credentials ->
-                val reset = shouldResetBaseline(credentials.id, userInitiated, currentId, unified)
-                // Deliberately per account, so one account's failure does not cost the whole group
-                // its connection — but never silently: a seed that fails leaves that account on a
-                // stale baseline, and the NEXT pass then announces against it. Without this line
-                // that shows up as an unexplained burst (or an unexplained silence) hours later,
-                // with nothing in the log tying it to this arm.
-                runCatching { FetchAndNotify.run(this, credentials, resetBaselines = reset) }
-                    .onFailure { Log.w(TAG, "Baseline pass failed for account ${credentials.id}", it) }
-            }
+            seedBaselines(group, userInitiated)
             // Any credential in the group reaches the shared session; prefer the login's own.
             val owner = group.firstOrNull { it.id == loginId } ?: group.first()
             val watchedJmapIds = group.mapNotNull { it.jmapAccountId }.toSet()
-            connections[loginId] = repo.openAccountPush(
+            val handle = repo.openAccountPush(
                 owner,
                 onChanged = { if (gen == generation) scope.launch { group.forEach { onAccountChanged(it) } } },
                 onClosed = {
-                    if (gen == generation) {
-                        // Drop the dead connection now, not at the delayed retry: the status
-                        // line reads isConnected and must say "connecting", not "direct".
-                        runCatching { connections.remove(loginId)?.close() }
-                        scheduleReconnect(loginId, group, gen)
-                    }
+                    closed.set(true)
+                    val held = heldSince.get()?.let { clock() - it }
+                    // Drop the dead connection now, not at the delayed retry: the status
+                    // line reads isConnected and must say "connecting", not "direct".
+                    mine.get()?.let { retractOwnConnection(connections, loginId, it) }
+                    if (gen == generation) scheduleReconnect(loginId, group, gen, held)
                 },
                 watchedJmapAccountIds = watchedJmapIds,
             )
+            heldSince.set(clock())
+            mine.set(handle)
+            // A newer arm has started since: this handle belongs to nobody.
+            if (gen != generation) {
+                runCatching { handle.close() }
+                return
+            }
+            connections[loginId] = handle
+            // onClosed may have run before [mine] was set and dropped nothing, and the next arm may
+            // have cleared the map just before this one wrote to it.
+            if (closed.get() || gen != generation) retractOwnConnection(connections, loginId, handle)
         }.onFailure {
             if (gen == generation && !PushController.isWatchFailureRetryable(it)) {
                 park(loginId, gen)
@@ -190,19 +231,44 @@ class PushService : Service() {
             // the login's credential, so they are all refused together and all park together; the
             // next successful sign-in from the UI clears them.
             if (classifySignInFailure(it) == SignInFailure.REJECTED) {
-                val store = application.container.accountStore
-                val refused = group.count { account -> store.setAuthRejected(account.id, true) }
-                // One notification for the login, not one per sub-account: the user has a single
-                // password to re-enter, and the sub-accounts are shares they never signed into.
-                // Only when something actually flipped, so a reconnect storm cannot repost it.
-                if (refused > 0) {
-                    group.firstOrNull()?.let { first ->
-                        Notifications.notifyAuthRejected(application, first.id, first.username)
-                    }
-                }
+                refuse(group)
                 return
             }
-            scheduleReconnect(loginId, group, gen)
+            scheduleReconnect(loginId, group, gen, heldMillis = null)
+        }
+    }
+
+    private suspend fun seedBaselines(group: List<AccountCredentials>, userInitiated: Boolean) {
+        val currentId = application.container.accountStore.currentId()
+        val merged = PushController.mergedInboxVisible
+        // Seed/announce baselines for every account in the group. The silent reseed is decided
+        // per ACCOUNT, not per arm: one arm covers every watched account, but only the inbox on
+        // screen may be swallowed silently (see [shouldResetBaseline]). Everything else diffs —
+        // on a reconnect, and for the accounts the user is not looking at, that is what
+        // announces the mail that arrived during the gap.
+        group.forEach { credentials ->
+            val reset = resetsBaseline(credentials.id, userInitiated, currentId, merged)
+            // Deliberately per account, so one account's failure does not cost the whole group
+            // its connection — but never silently: a seed that fails leaves that account on a
+            // stale baseline, and the NEXT pass then announces against it. Without this line
+            // that shows up as an unexplained burst (or an unexplained silence) hours later,
+            // with nothing in the log tying it to this arm.
+            runCatching { FetchAndNotify.run(this, credentials, resetBaselines = reset) }
+                .onFailure { Log.w(TAG, "Baseline pass failed for account ${credentials.id}", it) }
+        }
+    }
+
+    /** The server refused this login's password: every account on it parks until a new one signs in. */
+    private fun refuse(group: List<AccountCredentials>) {
+        val store = application.container.accountStore
+        val refused = group.count { account -> store.setAuthRejected(account.id, true) }
+        // One notification for the login, not one per sub-account: the user has a single
+        // password to re-enter, and the sub-accounts are shares they never signed into.
+        // Only when something actually flipped, so a reconnect storm cannot repost it.
+        if (refused > 0) {
+            group.firstOrNull()?.let { first ->
+                Notifications.notifyAuthRejected(application, first.id, first.username)
+            }
         }
     }
 
@@ -220,9 +286,16 @@ class PushService : Service() {
         }
     }
 
-    private fun scheduleReconnect(loginId: String, group: List<AccountCredentials>, gen: Int) {
+    private fun scheduleReconnect(loginId: String, group: List<AccountCredentials>, gen: Int, heldMillis: Long?) {
+        // `onDestroy` drops the connections and cancels the arms without retiring their generation.
+        if (instance !== this) return
+        val failed = countFailureIfCurrent(failures, loginId, heldMillis, gen, generation) ?: return
+        val wait = PushReconnect.reconnectDelayMillis(failed)
+        Log.i(TAG, PushReconnect.reconnectScheduledLine(loginId, wait, failed))
+        // Before the launch: a `delay` counts on a clock that stops when the phone sleeps.
+        stayAwakeFor(loginId, wait)
         scope.launch {
-            delay(RECONNECT_DELAY_MS)
+            delay(wait)
             if (gen == generation) {
                 Log.i(TAG, "Reconnecting push for login $loginId")
                 runCatching { connections.remove(loginId)?.close() }
@@ -250,14 +323,15 @@ class PushService : Service() {
     override fun onDestroy() {
         instance = null
         isRunning = false
-        resetArmState(connections, carriedBy, parked)
+        connectivity?.stop()
+        wake.end()
+        resetArmState(connections, carriedBy, parked, failures)
         scope.cancel()
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "PushService"
-        private const val RECONNECT_DELAY_MS = 5_000L
         private const val EXTRA_USER_INITIATED = "userInitiated"
 
         /**
@@ -297,6 +371,9 @@ class PushService : Service() {
             val service = instance ?: return false
             return isCarriedByParkedLogin(accountId, service.carriedBy, service.parked)
         }
+
+        /** The alarm rang: check the connections of a running service. Never starts one. */
+        fun wakeWatches() { instance?.wake?.ring() }
 
         /** [userInitiated] gates the silent baseline reseed; which accounts get it is
          *  [shouldResetBaseline]'s call, made per account as they are armed. */
@@ -353,12 +430,37 @@ internal fun <T : Closeable> resetArmState(
     connections: MutableMap<String, T>,
     carriedBy: MutableMap<String, String>,
     parked: MutableMap<String, Int>,
+    failures: MutableMap<String, Int>,
 ) {
     connections.values.forEach { runCatching { it.close() } }
     connections.clear()
     carriedBy.clear()
     parked.clear()
+    failures.clear()
 }
+
+/** Close [handle] and take it out of [connections], unless the login has a newer one by now. */
+internal fun <T : Closeable> retractOwnConnection(connections: MutableMap<String, T>, loginId: String, handle: T) {
+    runCatching { handle.close() }
+    connections.remove(loginId, handle)
+}
+
+/** [loginId]'s failures in a row, this one counted, or null when [gen] is no longer the arm in charge. */
+internal fun countFailureIfCurrent(
+    failures: MutableMap<String, Int>,
+    loginId: String,
+    heldMillis: Long?,
+    gen: Int,
+    current: Int,
+): Int? {
+    if (gen != current) return null
+    return failures.compute(loginId) { _, previous -> PushReconnect.nextFailureCount(previous ?: 0, heldMillis) } ?: 1
+}
+
+internal data class Arm(val gen: Int, val userInitiated: Boolean)
+
+/** The arm the returning network starts: never user-initiated, so the gap's mail is announced. */
+internal fun networkArm(generation: Int): Arm = Arm(gen = generation + 1, userInitiated = false)
 
 internal fun allLoginsParked(carriedBy: Map<String, String>, parked: Map<String, Int>): Boolean =
     carriedBy.isNotEmpty() && carriedBy.values.all { it in parked }

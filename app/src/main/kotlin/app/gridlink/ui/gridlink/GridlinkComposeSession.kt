@@ -63,6 +63,8 @@ data class LiveComposeEdits(
     val pictures: List<GridlinkPicture> = emptyList(),
     val attachments: List<GridlinkAttachment> = emptyList(),
     val omitHtmlSignature: Boolean = false,
+    /** The quoted original as the writer changed it, or null while it stands as it came. */
+    val quoteText: String? = null,
     val seededSignature: String? = null,
     val signatureEvaluated: Boolean = false,
     val focused: GridlinkComposeField = GridlinkComposeField.TO,
@@ -271,6 +273,7 @@ internal object GridlinkComposeSessionCodec {
             put("pictures", encodePictures(edits.pictures))
             put("attachments", encodeAttachments(edits.attachments))
             put("omitHtmlSignature", edits.omitHtmlSignature)
+            putNullableString("quoteText", edits.quoteText)
             putNullableString("seededSignature", edits.seededSignature)
             put("signatureEvaluated", edits.signatureEvaluated)
             put("focused", edits.focused.name)
@@ -310,6 +313,7 @@ internal object GridlinkComposeSessionCodec {
                 pictures = decodePictures(obj.arrayOrNull("pictures")),
                 attachments = decodeAttachments(obj.arrayOrNull("attachments")),
                 omitHtmlSignature = obj.bool("omitHtmlSignature"),
+                quoteText = obj.nullableString("quoteText"),
                 seededSignature = obj.nullableString("seededSignature"),
                 signatureEvaluated = obj.bool("signatureEvaluated"),
                 focused = focused,

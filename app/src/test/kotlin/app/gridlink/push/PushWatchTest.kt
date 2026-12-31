@@ -206,4 +206,14 @@ class PushWatchTest {
     @Test fun `a reseeded inbox with a baseline seeds silently`() {
         assertTrue(seedsSilently(resetBaselines = true, isInbox = true, hasBaseline = true))
     }
+
+    @Test
+    fun `merged, the accounts in the list reseed and one left out of it does not`() {
+        val merged = setOf("a", "b")
+        assertTrue(resetsBaseline("b", userInitiated = true, currentAccountId = "a", merged = merged))
+        assertFalse(resetsBaseline("c", userInitiated = true, currentAccountId = "c", merged = merged))
+        assertFalse(resetsBaseline("a", userInitiated = false, currentAccountId = "a", merged = merged))
+        assertTrue(resetsBaseline("c", userInitiated = true, currentAccountId = "c", merged = emptySet()))
+        assertFalse(resetsBaseline("b", userInitiated = true, currentAccountId = "c", merged = emptySet()))
+    }
 }

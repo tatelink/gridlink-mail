@@ -19,12 +19,11 @@ import app.gridlink.core.imap.ImapSession
 import app.gridlink.core.imap.ImapUidValidityChanged
 import app.gridlink.core.imap.MailSecurity
 import app.gridlink.core.imap.MailServerConfig
-import app.gridlink.core.imap.MimeParser
 import app.gridlink.core.imap.OutgoingMessage
 import app.gridlink.core.imap.OutgoingMime
 import app.gridlink.core.imap.SmtpClient
+import app.gridlink.core.imap.attachmentBytes
 import app.gridlink.core.imap.buildImapSearch
-import app.gridlink.core.imap.searchFolders
 import app.gridlink.core.jmap.model.EmailAddress
 import app.gridlink.core.jmap.model.SearchQuery
 import kotlinx.coroutines.CancellationException
@@ -34,7 +33,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -802,6 +800,13 @@ class ImapMailService(
         credentials: AccountCredentials,
         budgetMs: Int = 0,
         block: (ImapSession) -> T,
+    ): T = onDedicatedLink(credentials, budgetMs) { link -> link.ask(block) }
+
+    /** [withDedicatedSession] for work that outlives one connection: a link can be dialled again. */
+    private suspend fun <T> onDedicatedLink(
+        credentials: AccountCredentials,
+        budgetMs: Int = 0,
+        block: (DedicatedImap) -> T,
     ): T {
         val open = AtomicReference<ImapSession?>(null)
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -822,28 +827,35 @@ class ImapMailService(
         credentials: AccountCredentials,
         budgetMs: Int,
         open: AtomicReference<ImapSession?>,
-        block: (ImapSession) -> T,
+        block: (DedicatedImap) -> T,
     ): T {
         val endpoint = credentials.imap ?: error("Account has no IMAP server configured.")
         val serverConfig = config(endpoint, credentials)
         val deadline = ImapBudget.deadline(budgetMs, System.currentTimeMillis())
-        val connectTimeout = ImapBudget.guarded(
-            ImapBudget.remaining(deadline, System.currentTimeMillis()),
-            ImapBudget.STALL_CONNECT_MS,
+        val caller = currentCoroutineContext()[Job]
+        val link = DedicatedImap(
+            dial = {
+                val connectTimeout = ImapBudget.guarded(
+                    ImapBudget.remaining(deadline, System.currentTimeMillis()),
+                    ImapBudget.STALL_CONNECT_MS,
+                )
+                imapClient.openSession(serverConfig, connectTimeout).also { session ->
+                    open.set(session)
+                    // Abandoned while it was still connecting: [open] was empty then, so nobody closed it.
+                    if (caller?.isActive == false) {
+                        session.abort()
+                        throw CancellationException("abandoned while connecting")
+                    }
+                }
+            },
+            readTimeout = {
+                ImapBudget.guarded(
+                    ImapBudget.remaining(deadline, System.currentTimeMillis()),
+                    ImapBudget.STALL_READ_MS,
+                )
+            },
         )
-        val session = imapClient.openSession(serverConfig, connectTimeout)
-        open.set(session)
-        try {
-            // Abandoned while it was still connecting: [open] was empty then, so nobody closed it.
-            currentCoroutineContext().ensureActive()
-            val readTimeout = ImapBudget.guarded(
-                ImapBudget.remaining(deadline, System.currentTimeMillis()),
-                ImapBudget.STALL_READ_MS,
-            )
-            return session.withReadTimeout(readTimeout) { block(session) }
-        } finally {
-            runCatching { session.close() }
-        }
+        return link.use(block)
     }
 
     /**
@@ -873,32 +885,29 @@ class ImapMailService(
         onFolderHits: ((List<EmailEntity>) -> Unit)? = null,
     ): ImapSearchHits {
         if (mailboxIds.isEmpty() || limit <= 0) return ImapSearchHits(emptyList(), complete = true)
-        val command = buildImapSearch(criteria)
         // Stop between folders if the caller is cancelled (e.g. a new keystroke replaced this search).
         val caller = currentCoroutineContext()[Job]
-        return withDedicatedSession(credentials) { session ->
-            val accumulated = mutableListOf<EmailEntity>()
-            val folders = session.searchFolders(
-                mailboxIds,
-                command,
-                requireAttachment,
-                limit,
-                stillWanted = { caller?.isActive != false },
-                onFolderHits = { folderHits ->
-                    val mapped = folderHits.messages.map { it.toEntity(credentials.id, folderHits.mailbox) }
-                    accumulated += mapped
-                    onFolderHits?.invoke(accumulated.sortedByDescending { it.sortKey }.take(limit))
-                },
-                onFolderError = { mailbox, error ->
-                    android.util.Log.w("ImapSearch", "search failed in $mailbox: ${error.message}")
-                },
-            )
-            ImapSearchHits(
-                messages = accumulated
-                    .sortedByDescending { it.sortKey }
-                    .take(limit),
-                complete = folders.none { it.incomplete },
-            )
+        // The names and subjects of every folder first, the full text after: a server that reads
+        // whole messages for the second is still answering the first within seconds.
+        val passes = buildList {
+            if (criteria.text.isNotBlank() && !requireAttachment) add(buildImapSearch(criteria, headersOnly = true))
+            add(buildImapSearch(criteria))
+        }
+        return onDedicatedLink(credentials) { link ->
+            val found = LinkedHashMap<String, EmailEntity>()
+            fun newest() = found.values.sortedByDescending { it.sortKey }.take(limit)
+            var complete = false
+            val stillWanted = { caller?.isActive != false }
+            for (command in passes) {
+                val walk = ImapFolderWalk(command, requireAttachment, limit, stillWanted)
+                complete = walk.over(link, mailboxIds) { folderHits ->
+                    val before = found.size
+                    folderHits.messages.map { it.toEntity(credentials.id, folderHits.mailbox) }
+                        .forEach { found.putIfAbsent(it.id, it) }
+                    if (found.size > before) onFolderHits?.invoke(newest())
+                }
+            }
+            ImapSearchHits(messages = newest(), complete = complete)
         }
     }
 
@@ -909,8 +918,9 @@ class ImapMailService(
         uid: Long,
         section: String,
         encoding: String?,
+        announcedSize: Long,
     ): ByteArray = onMailbox(credentials, mailboxId, lane = readerPool) { session, _ ->
-        MimeParser.decodeBytes(session.fetchSection(uid, section), encoding)
+        session.attachmentBytes(uid, section, encoding, announcedSize)
     }
 
     /** Fetch one message by UID into a cache entity (used to restore after an undo). */
@@ -1061,6 +1071,7 @@ internal fun SearchQuery.toImapCriteria() = ImapSearchCriteria(
     from = from,
     recipient = recipient,
     subject = subject,
+    body = body,
     flagged = flagged,
     afterMillis = afterMillis,
     beforeMillis = beforeMillis,

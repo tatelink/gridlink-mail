@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Ganz nach unten</string>
     <string name="settings_account_open_settings">Kontoeinstellungen</string>
     <string name="settings_show_all_inboxes">„Alle Posteingänge“ im Menü anzeigen</string>
-    <string name="settings_show_all_inboxes_summary">Eine Liste mit den Posteingängen aller Konten. Ausschalten, um jeweils nur ein Konto zu sehen.</string>
+    <string name="settings_show_all_inboxes_summary">Eine Liste mit allen Posteingängen, die du auswählst.</string>
     <string name="inbox_all_inboxes_open">Alle Posteingänge öffnen</string>
     <string name="inbox_all_inboxes_hide">Alle Posteingänge ausblenden</string>
     <string name="inbox_all_inboxes_actions">Optionen für Alle Posteingänge</string>
@@ -1080,6 +1080,7 @@
     <string name="gl_compose_preset_tonight">Heute Abend</string>
     <string name="gl_compose_quote_attribution">Am %1$s um %2$s schrieb %3$s &lt;%4$s&gt;:</string>
     <string name="gl_compose_quote_attribution_undated">%1$s &lt;%2$s&gt; schrieb:</string>
+    <string name="gl_compose_quote_edited">Bearbeiteter Text wird ohne die ursprüngliche Formatierung gesendet</string>
     <string name="gl_compose_forward_header">---------- Weitergeleitete Nachricht ----------</string>
     <string name="gl_compose_forward_from">Von: %1$s &lt;%2$s&gt;</string>
     <string name="gl_compose_forward_date">Datum: %1$s</string>
@@ -1684,4 +1685,33 @@
     <string name="gl_cal_guests_summary_declined">%1$d abgesagt</string>
     <string name="gl_cal_guests_summary_waiting">%1$d ausstehend</string>
     <string name="gl_cal_invite_reply_recorded">Antwort von %1$s im Kalender aktualisiert.</string>
+
+    <!-- 2.1.17: sorting, the filter's two new boxes, the Move sheet, the accounts in All inboxes. -->
+    <string name="gl_list_sort_title">E-Mails sortieren</string>
+    <string name="gl_list_sort_hint">Wird für jeden Ordner gemerkt</string>
+    <string name="gl_list_sort_newest">Neueste zuerst</string>
+    <string name="gl_list_sort_oldest">Älteste zuerst</string>
+    <string name="gl_list_sort_sender">Absender, A bis Z</string>
+    <string name="gl_list_sort_starred">Markierte zuerst</string>
+    <string name="gl_list_sort_unread">Ungelesene zuerst</string>
+    <string name="gl_list_sort_newest_short">Neueste</string>
+    <string name="gl_list_sort_oldest_short">Älteste</string>
+    <string name="gl_list_sort_sender_short">Absender</string>
+    <string name="gl_list_sort_rest">Alles andere</string>
+    <string name="gl_list_filter_subject">Betreff</string>
+    <string name="gl_list_filter_any_subject">Beliebiger Betreff</string>
+    <string name="gl_list_filter_text">Text in der Nachricht</string>
+    <string name="gl_list_filter_any_text">Beliebiger Text</string>
+    <string name="gl_list_filter_subject_chip">Betreff: %1$s</string>
+    <string name="gl_list_filter_text_chip">Text: %1$s</string>
+    <string name="gl_thread_move_find">Ordner suchen</string>
+    <string name="gl_thread_move_recent">Zuletzt verwendet</string>
+    <string name="gl_thread_move_all">Alle Ordner</string>
+    <string name="gl_thread_move_none_found">Kein Ordner mit diesem Namen</string>
+    <string name="settings_included_accounts">Enthaltene Konten</string>
+    <string name="settings_included_last">Mindestens ein Konto bleibt an</string>
+    <plurals name="gl_thread_move_found">
+        <item quantity="one">%1$d Ordner</item>
+        <item quantity="other">%1$d Ordner</item>
+    </plurals>
 </resources>

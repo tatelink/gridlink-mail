@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AttachFile
@@ -113,6 +115,8 @@ fun GridlinkFilterBar(
      * nothing.
      */
     tagDefinitions: List<MailTag> = emptyList(),
+    /** What sits at the other end of the row: the list's order. Null leaves it empty. */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val picked = tagDefinitions.firstOrNull { it.keyword == filter.tag }
@@ -121,19 +125,24 @@ fun GridlinkFilterBar(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GridlinkFilterButton(
-            label = gridlinkFilterButtonLabel(LocalResources.current, filter, tagLabel),
-            active = filter.isActive,
-            // Lit in the TAG's colour when the tag is the only thing narrowing the list, not the
-            // accent. The dots on the rows below are that colour, and lighting the app accent
-            // instead would break the one thread tying the filter to what it filtered to. With a
-            // second condition on, the button is no longer speaking for the tag alone, so it goes
-            // back to the accent.
-            activeFill = picked
-                ?.takeIf { filter.count == 1 }
-                ?.let { Color(it.tagColor.argb) },
-            onClick = { open = true },
-        )
+        // The button takes what the sort button leaves, so a long name typed into the filter is cut
+        // short instead of pushing the order off the row.
+        Box(Modifier.weight(1f)) {
+            GridlinkFilterButton(
+                label = gridlinkFilterButtonLabel(LocalResources.current, filter, tagLabel),
+                active = filter.isActive,
+                // Lit in the TAG's colour when the tag is the only thing narrowing the list, not the
+                // accent. The dots on the rows below are that colour, and lighting the app accent
+                // instead would break the one thread tying the filter to what it filtered to. With a
+                // second condition on, the button is no longer speaking for the tag alone, so it goes
+                // back to the accent.
+                activeFill = picked
+                    ?.takeIf { filter.count == 1 }
+                    ?.let { Color(it.tagColor.argb) },
+                onClick = { open = true },
+            )
+        }
+        trailing?.invoke()
     }
 
     if (open) {
@@ -217,6 +226,8 @@ internal fun gridlinkFilterButtonLabel(resources: Resources, filter: MailFilter,
     return when {
         filter.hasFrom -> resources.getString(R.string.gl_list_filter_from_chip, filter.from.trim())
         filter.hasTo -> resources.getString(R.string.gl_list_filter_to_chip, filter.to.trim())
+        filter.hasSubject -> resources.getString(R.string.gl_list_filter_subject_chip, filter.subject.trim())
+        filter.hasText -> resources.getString(R.string.gl_list_filter_text_chip, filter.text.trim())
         filter.unread -> resources.getString(R.string.gl_list_filter_unread)
         filter.starred -> resources.getString(R.string.gl_list_filter_starred)
         filter.hasAttachment -> resources.getString(R.string.gl_list_filter_attachments)
@@ -254,67 +265,89 @@ private fun GridlinkFilterSheet(
             ),
         )
         GridlinkSheetDivider()
-        GridlinkFilterAddressRow(
-            label = stringResource(R.string.gl_list_filter_from),
-            value = filter.from,
-            imeAction = ImeAction.Next,
-            onValueChange = { onFilter(filter.copy(from = it)) },
-        )
-        GridlinkSheetDivider()
-        GridlinkFilterAddressRow(
-            label = stringResource(R.string.gl_list_filter_to),
-            value = filter.to,
-            imeAction = ImeAction.Search,
-            onValueChange = { onFilter(filter.copy(to = it)) },
-        )
-        GridlinkSheetDivider()
-        GridlinkFilterSheetRow(
-            label = stringResource(R.string.gl_list_filter_unread),
-            icon = Icons.Outlined.MarkEmailUnread,
-            applied = filter.unread,
-            onClick = { onFilter(filter.copy(unread = !filter.unread)) },
-        )
-        GridlinkFilterSheetRow(
-            label = stringResource(R.string.gl_list_filter_starred),
-            icon = Icons.Filled.Star,
-            applied = filter.starred,
-            onClick = { onFilter(filter.copy(starred = !filter.starred)) },
-        )
-        GridlinkFilterSheetRow(
-            label = stringResource(R.string.gl_list_filter_attachments),
-            icon = Icons.Outlined.AttachFile,
-            applied = filter.hasAttachment,
-            onClick = { onFilter(filter.copy(hasAttachment = !filter.hasAttachment)) },
-        )
-        if (tagDefinitions.isNotEmpty()) {
+        // Scrolls inside the card: four boxes, the switches and the reader's tags are taller than
+        // what a keyboard leaves of a small phone.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            GridlinkFilterTypedRow(
+                label = stringResource(R.string.gl_list_filter_from),
+                value = filter.from,
+                imeAction = ImeAction.Next,
+                onValueChange = { onFilter(filter.copy(from = it)) },
+            )
             GridlinkSheetDivider()
-            // 🔴 ONE tag, so picking replaces rather than adds. AND-ing two reader-invented tags
-            // answers "which mail carries BOTH", which is almost never the question and leaves an
-            // empty list with no explanation; the reasoning is written down on [MailFilter.tag].
-            tagDefinitions.forEach { tag ->
-                GridlinkTagPickerRow(
-                    label = tag.label.ifBlank { tag.keyword },
-                    color = Color(tag.tagColor.argb),
-                    applied = tag.keyword == filter.tag,
-                    // Tapping the tag already filtered on clears it, so a tag row is a toggle here
-                    // as well as a picker.
-                    onClick = { onFilter(filter.copy(tag = tag.keyword.takeIf { it != filter.tag })) },
+            GridlinkFilterTypedRow(
+                label = stringResource(R.string.gl_list_filter_to),
+                value = filter.to,
+                imeAction = ImeAction.Next,
+                onValueChange = { onFilter(filter.copy(to = it)) },
+            )
+            GridlinkSheetDivider()
+            GridlinkFilterTypedRow(
+                label = stringResource(R.string.gl_list_filter_subject),
+                value = filter.subject,
+                placeholder = stringResource(R.string.gl_list_filter_any_subject),
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Next,
+                onValueChange = { onFilter(filter.copy(subject = it)) },
+            )
+            GridlinkSheetDivider()
+            GridlinkFilterTypedRow(
+                label = stringResource(R.string.gl_list_filter_text),
+                value = filter.text,
+                placeholder = stringResource(R.string.gl_list_filter_any_text),
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Search,
+                onValueChange = { onFilter(filter.copy(text = it)) },
+            )
+            GridlinkSheetDivider()
+            GridlinkFilterSheetRow(
+                label = stringResource(R.string.gl_list_filter_unread),
+                icon = Icons.Outlined.MarkEmailUnread,
+                applied = filter.unread,
+                onClick = { onFilter(filter.copy(unread = !filter.unread)) },
+            )
+            GridlinkFilterSheetRow(
+                label = stringResource(R.string.gl_list_filter_starred),
+                icon = Icons.Filled.Star,
+                applied = filter.starred,
+                onClick = { onFilter(filter.copy(starred = !filter.starred)) },
+            )
+            GridlinkFilterSheetRow(
+                label = stringResource(R.string.gl_list_filter_attachments),
+                icon = Icons.Outlined.AttachFile,
+                applied = filter.hasAttachment,
+                onClick = { onFilter(filter.copy(hasAttachment = !filter.hasAttachment)) },
+            )
+            if (tagDefinitions.isNotEmpty()) {
+                GridlinkSheetDivider()
+                // 🔴 ONE tag, so picking replaces rather than adds. AND-ing two reader-invented tags
+                // answers "which mail carries BOTH", which is almost never the question and leaves an
+                // empty list with no explanation; the reasoning is written down on [MailFilter.tag].
+                tagDefinitions.forEach { tag ->
+                    GridlinkTagPickerRow(
+                        label = tag.label.ifBlank { tag.keyword },
+                        color = Color(tag.tagColor.argb),
+                        applied = tag.keyword == filter.tag,
+                        // Tapping the tag already filtered on clears it, so a tag row is a toggle here
+                        // as well as a picker.
+                        onClick = { onFilter(filter.copy(tag = tag.keyword.takeIf { it != filter.tag })) },
+                    )
+                }
+            }
+            if (filter.isActive) {
+                GridlinkSheetDivider()
+                // The one row that closes, because it is the only one you can have nothing left to do
+                // after. Everything off IS the answer, so leaving the card open over an unnarrowed list
+                // would be the app waiting for an instruction that has already been given.
+                GridlinkSheetAction(
+                    label = stringResource(R.string.gl_list_filter_clear),
+                    icon = Icons.Outlined.FilterListOff,
+                    onClick = {
+                        onDismiss()
+                        onFilter(MailFilter.none)
+                    },
                 )
             }
-        }
-        if (filter.isActive) {
-            GridlinkSheetDivider()
-            // The one row that closes, because it is the only one you can have nothing left to do
-            // after. Everything off IS the answer, so leaving the card open over an unnarrowed list
-            // would be the app waiting for an instruction that has already been given.
-            GridlinkSheetAction(
-                label = stringResource(R.string.gl_list_filter_clear),
-                icon = Icons.Outlined.FilterListOff,
-                onClick = {
-                    onDismiss()
-                    onFilter(MailFilter.none)
-                },
-            )
         }
         GridlinkSheetFooterSpace()
     }
@@ -366,11 +399,13 @@ private fun GridlinkFilterSheetRow(
 }
 
 @Composable
-private fun GridlinkFilterAddressRow(
+private fun GridlinkFilterTypedRow(
     label: String,
     value: String,
     imeAction: ImeAction,
     onValueChange: (String) -> Unit,
+    placeholder: String = stringResource(R.string.gl_list_filter_anyone),
+    keyboardType: KeyboardType = KeyboardType.Email,
 ) {
     val colors = GridlinkTheme.colors
     var fieldValue by remember {
@@ -401,7 +436,7 @@ private fun GridlinkFilterAddressRow(
                 textStyle = GridlinkType.senderName.copy(color = colors.textPrimary),
                 cursorBrush = SolidColor(colors.accent),
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
+                    keyboardType = keyboardType,
                     autoCorrectEnabled = false,
                     imeAction = imeAction,
                 ),
@@ -410,7 +445,7 @@ private fun GridlinkFilterAddressRow(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (fieldValue.text.isEmpty()) {
                             Text(
-                                text = stringResource(R.string.gl_list_filter_anyone),
+                                text = placeholder,
                                 style = GridlinkType.senderName,
                                 color = colors.textSecondary,
                                 maxLines = 1,
@@ -450,6 +485,8 @@ private val FILTER_CLEAR_ICON = 14.dp
 private const val SAVED_TAG_SLOT = 3
 private const val SAVED_FROM_SLOT = 4
 private const val SAVED_TO_SLOT = 5
+private const val SAVED_SUBJECT_SLOT = 6
+private const val SAVED_TEXT_SLOT = 7
 
 /**
  * Keeps the lit chips across process death, so a list that comes back narrowed comes back narrowed.
@@ -471,6 +508,8 @@ internal val GridlinkFilterSaver: Saver<MailFilter, Any> = listSaver(
             it.tag.orEmpty(),
             it.from,
             it.to,
+            it.subject,
+            it.text,
         )
     },
     restore = {
@@ -481,6 +520,8 @@ internal val GridlinkFilterSaver: Saver<MailFilter, Any> = listSaver(
             tag = (it.getOrNull(SAVED_TAG_SLOT) as? String)?.takeIf { keyword -> keyword.isNotEmpty() },
             from = (it.getOrNull(SAVED_FROM_SLOT) as? String).orEmpty(),
             to = (it.getOrNull(SAVED_TO_SLOT) as? String).orEmpty(),
+            subject = (it.getOrNull(SAVED_SUBJECT_SLOT) as? String).orEmpty(),
+            text = (it.getOrNull(SAVED_TEXT_SLOT) as? String).orEmpty(),
         )
     },
 )
@@ -519,7 +560,9 @@ fun rememberGridlinkFilter(
 fun GridlinkMessage.matchesFilter(filter: MailFilter): Boolean =
     matchesFilterFlags(filter) &&
         matchesFromNeedle(filter.from.trim()) &&
-        matchesToNeedle(filter.to.trim())
+        matchesToNeedle(filter.to.trim()) &&
+        subject.contains(filter.subject.trim(), ignoreCase = true) &&
+        preview.contains(filter.text.trim(), ignoreCase = true)
 
 private fun GridlinkMessage.matchesFilterFlags(filter: MailFilter): Boolean =
     (!filter.unread || unread) &&

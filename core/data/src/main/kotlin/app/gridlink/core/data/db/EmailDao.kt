@@ -463,6 +463,15 @@ interface EmailDao {
      * [limit] messages and find the four starred ones among them, silently answering a narrower
      * question than the chip asks — and the older starred mail it skipped is cached, right there,
      * a row the user has already seen. Here the window is the newest [limit] messages THAT MATCH.
+     *
+     * [textQuery] matches the cached preview, or any id in [textIds]: the messages the server's
+     * body search named, since the body itself is not in this table.
+     *
+     * ## The order
+     * 🔴 [sort] is a [app.gridlink.core.data.settings.SortOrder] name, and it is here for the same
+     * reason the filters are: it decides WHICH [limit] rows the window holds, not only how they are
+     * arranged. "Oldest first" over the newest rows re-sorted in Kotlin would never reach the oldest.
+     * Every order falls back to newest first between equals.
      */
     @Query(
         "SELECT * FROM emails WHERE accountId = :accountId AND mailboxId = :mailboxId " +
@@ -473,10 +482,18 @@ interface EmailDao {
             "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(fromName, '')), :fromQuery) > 0 " +
             "OR INSTR(LOWER(COALESCE(fromEmail, '')), :fromQuery) > 0) " +
             "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(recipientsJson, '')), :toQuery) > 0) " +
+            "AND (:subjectQuery IS NULL OR INSTR(LOWER(COALESCE(subject, '')), :subjectQuery) > 0) " +
+            "AND (:textQuery IS NULL OR INSTR(LOWER(COALESCE(preview, '')), :textQuery) > 0 " +
+            "OR id IN (:textIds)) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = emails.id " +
             "AND snoozed.accountId = emails.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
-            "ORDER BY sortKey DESC LIMIT :limit",
+            "ORDER BY CASE WHEN :sort = 'DATE_ASC' THEN sortKey END ASC, " +
+            "CASE WHEN :sort = 'SENDER' THEN " +
+            "LOWER(COALESCE(NULLIF(TRIM(fromName), ''), fromEmail, '')) END ASC, " +
+            "CASE WHEN :sort = 'UNREAD_FIRST' THEN seen END ASC, " +
+            "CASE WHEN :sort = 'FLAGGED_FIRST' THEN flagged END DESC, " +
+            "sortKey DESC LIMIT :limit",
     )
     fun observeMailboxWindow(
         accountId: String,
@@ -488,6 +505,10 @@ interface EmailDao {
         tagLike: String?,
         fromQuery: String? = null,
         toQuery: String? = null,
+        subjectQuery: String? = null,
+        textQuery: String? = null,
+        textIds: List<String> = emptyList(),
+        sort: String = "DATE_DESC",
     ): Flow<List<EmailEntity>>
 
     /**
@@ -532,6 +553,9 @@ interface EmailDao {
             "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(fromName, '')), :fromQuery) > 0 " +
             "OR INSTR(LOWER(COALESCE(fromEmail, '')), :fromQuery) > 0) " +
             "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(recipientsJson, '')), :toQuery) > 0) " +
+            "AND (:subjectQuery IS NULL OR INSTR(LOWER(COALESCE(subject, '')), :subjectQuery) > 0) " +
+            "AND (:textQuery IS NULL OR INSTR(LOWER(COALESCE(preview, '')), :textQuery) > 0 " +
+            "OR id IN (:textIds)) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = emails.id " +
             "AND snoozed.accountId = emails.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
@@ -552,10 +576,19 @@ interface EmailDao {
             "AND (:fromQuery IS NULL OR INSTR(LOWER(COALESCE(e.fromName, '')), :fromQuery) > 0 " +
             "OR INSTR(LOWER(COALESCE(e.fromEmail, '')), :fromQuery) > 0) " +
             "AND (:toQuery IS NULL OR INSTR(LOWER(COALESCE(e.recipientsJson, '')), :toQuery) > 0) " +
+            "AND (:subjectQuery IS NULL OR INSTR(LOWER(COALESCE(e.subject, '')), :subjectQuery) > 0) " +
+            "AND (:textQuery IS NULL OR INSTR(LOWER(COALESCE(e.preview, '')), :textQuery) > 0 " +
+            "OR e.id IN (:textIds)) " +
             "AND NOT EXISTS (SELECT 1 FROM snoozed WHERE snoozed.emailId = e.id " +
             "AND snoozed.accountId = e.accountId AND snoozed.until > " +
             "(CAST(strftime('%s','now') AS INTEGER) * 1000)) " +
-            "GROUP BY g.tkey ORDER BY e.sortKey DESC LIMIT :limit",
+            "GROUP BY g.tkey " +
+            "ORDER BY CASE WHEN :sort = 'DATE_ASC' THEN e.sortKey END ASC, " +
+            "CASE WHEN :sort = 'SENDER' THEN " +
+            "LOWER(COALESCE(NULLIF(TRIM(e.fromName), ''), e.fromEmail, '')) END ASC, " +
+            "CASE WHEN :sort = 'UNREAD_FIRST' THEN NOT c.threadUnread END ASC, " +
+            "CASE WHEN :sort = 'FLAGGED_FIRST' THEN e.flagged END DESC, " +
+            "e.sortKey DESC LIMIT :limit",
     )
     fun observeMailboxThreadWindow(
         accountId: String,
@@ -567,6 +600,10 @@ interface EmailDao {
         tagLike: String?,
         fromQuery: String? = null,
         toQuery: String? = null,
+        subjectQuery: String? = null,
+        textQuery: String? = null,
+        textIds: List<String> = emptyList(),
+        sort: String = "DATE_DESC",
     ): Flow<List<ThreadWindowRow>>
 
     /**

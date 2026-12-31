@@ -1,6 +1,7 @@
 package app.gridlink.ui.gridlink
 
 import androidx.compose.runtime.Immutable
+import app.gridlink.core.data.settings.SortOrder
 
 /**
  * The mail a Gridlink screen is showing, when something behind it has real mail to show.
@@ -105,6 +106,8 @@ data class GridlinkMailContent(
      * conversation rather than as "the row, plus the others".
      */
     val threads: Map<String, List<GridlinkMessage>> = emptyMap(),
+    /** The order the rows are in, which is also what their headings say. See [gridlinkMailGroups]. */
+    val sort: SortOrder = SortOrder.DATE_DESC,
 )
 
 /**

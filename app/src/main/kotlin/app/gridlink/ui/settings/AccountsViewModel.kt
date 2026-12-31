@@ -246,6 +246,14 @@ class AccountsViewModel(application: Application) : AndroidViewModel(application
         getApplication<Application>().container.appScope.launch { settings.setShowAllInboxes(show) }
     }
 
+    /** Accounts switched off under "Included accounts". See [SettingsRepository.mergedInboxExcluded]. */
+    val mergedInboxExcluded: StateFlow<Set<String>> = settings.mergedInboxExcluded
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    fun setInMergedInbox(id: String, included: Boolean) {
+        getApplication<Application>().container.appScope.launch { settings.setInMergedInbox(id, included) }
+    }
+
     /** Persist edits. A blank [password] keeps the existing one. */
     fun save(
         id: String,

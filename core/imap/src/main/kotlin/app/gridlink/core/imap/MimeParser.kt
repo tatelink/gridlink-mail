@@ -148,6 +148,8 @@ object MimeParser {
             var html: String? = null
             var text: String? = null
             splitMultipart(body, boundary).forEachIndexed { index, sub ->
+                // A blank part only holds its number; read as text it would stand in for the real body.
+                if (sub.isEmpty()) return@forEachIndexed
                 val childPrefix = if (prefix.isEmpty()) "${index + 1}" else "$prefix.${index + 1}"
                 val (h, t) = walk(sub, childPrefix, attachments, depth + 1, parent = mime)
                 if (html == null) html = h
@@ -493,18 +495,40 @@ object MimeParser {
     private fun splitMultipart(body: String, boundary: String): List<String> {
         val delimiter = "--$boundary"
         val parts = mutableListOf<String>()
-        var start = 0
-        while (parts.size < MAX_PARTS) {
-            val next = body.indexOf(delimiter, start)
+        // Nothing before the first delimiter is a part: the server does not number a preamble, and
+        // counting "This is a multi-part message in MIME format." as part 1 asked it for every
+        // attachment one section too far, which it answers with nothing (0-byte files, 12-31-2026).
+        val first = delimiterAt(body, delimiter, 0)
+        var start = if (first < 0) 0 else first + delimiter.length
+        var open = first < 0 || !body.startsWith("--", start)
+        while (open && parts.size < MAX_PARTS) {
+            val next = delimiterAt(body, delimiter, start)
             val end = if (next < 0) body.length else next
-            // A segment that is blank, or the closing "--boundary--", is not a part.
             var from = start
-            while (from < end && (body[from] == '\r' || body[from] == '\n')) from++
-            if (from < end && !body.startsWith("--", from)) parts.add(body.substring(from, end))
-            if (next < 0) break
-            start = next + delimiter.length
+            while (from < end && body[from] in " \t\r\n") from++
+            // A blank part is kept, as "": the server numbers it, so the ones after it depend on it.
+            if (from < end || next >= 0) parts.add(body.substring(from, end))
+            start = end + delimiter.length
+            open = next >= 0 && !body.startsWith("--", start)
         }
         return parts
+    }
+
+    /**
+     * Where [delimiter] next stands as a delimiter: at the start of a line, and alone on it but for
+     * "--" and blanks. An inner boundary that merely begins with the outer one is not it.
+     */
+    private fun delimiterAt(body: String, delimiter: String, from: Int): Int {
+        var at = body.indexOf(delimiter, from)
+        while (at >= 0) {
+            var after = at + delimiter.length
+            if (body.startsWith("--", after)) after += 2
+            while (after < body.length && (body[after] == ' ' || body[after] == '\t')) after++
+            val alone = after >= body.length || body[after] == '\r' || body[after] == '\n'
+            if (alone && (at == 0 || body[at - 1] == '\n')) return at
+            at = body.indexOf(delimiter, at + 1)
+        }
+        return -1
     }
 
     /**

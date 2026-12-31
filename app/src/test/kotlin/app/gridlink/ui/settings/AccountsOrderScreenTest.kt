@@ -3,12 +3,14 @@ package app.gridlink.ui.settings
 import android.os.Looper
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -48,7 +50,10 @@ class AccountsOrderScreenTest {
     @Before fun startEmpty() = store.clear()
 
     @After fun restoreDefaults() {
-        runBlocking { settings.setShowAllInboxes(true) }
+        runBlocking {
+            settings.setShowAllInboxes(true)
+            settings.mergedInboxExcluded.first().forEach { settings.setInMergedInbox(it, included = true) }
+        }
         store.clear()
     }
 
@@ -97,7 +102,8 @@ class AccountsOrderScreenTest {
         add("Gmail")
         add("Shop")
         show()
-        rule.onNodeWithText("Work").performTouchInput { longClick() }
+        // The account's own card; its name is also in the All inboxes list below.
+        rule.onAllNodesWithText("Work")[0].performTouchInput { longClick() }
         // The inert lines are shown but do nothing: the menu stays up and the order stays put.
         // Unmerged: the inert lines merge into the card, whose centre is a live line.
         rule.onNodeWithText("Move up", useUnmergedTree = true).performClick()
@@ -113,9 +119,29 @@ class AccountsOrderScreenTest {
         add("Work")
         add("Gmail")
         show()
-        // The only switch on the screen; the row itself is not clickable, its Switch is.
-        rule.onNode(isToggleable()).assertIsOn().performClick()
+        // The first switch on the screen; the ones under it pick the accounts.
+        rule.onAllNodes(isToggleable())[0].assertIsOn().performClick()
         waitFor { runBlocking { !settings.showAllInboxes.first() } }
         assertEquals(false, runBlocking { settings.showAllInboxes.first() })
+    }
+
+    @Test fun `each account has a switch for All inboxes, and the last one on stays on`() {
+        val work = add("Work")
+        add("Gmail")
+        show()
+        rule.onNodeWithText("INCLUDED ACCOUNTS").assertExists()
+        rule.onAllNodes(isToggleable()).assertCountEquals(3)
+        rule.onAllNodes(isToggleable())[1].assertIsOn().performClick()
+        waitFor { runBlocking { settings.mergedInboxExcluded.first() } == setOf(work) }
+        rule.onNodeWithText("At least one account stays on").assertExists()
+        rule.onAllNodes(isToggleable())[2].assertIsOn().assertIsNotEnabled()
+    }
+
+    @Test fun `with the All inboxes row hidden there is nothing to pick`() {
+        add("Work")
+        add("Gmail")
+        runBlocking { settings.setShowAllInboxes(false) }
+        show()
+        rule.onNodeWithText("INCLUDED ACCOUNTS").assertDoesNotExist()
     }
 }

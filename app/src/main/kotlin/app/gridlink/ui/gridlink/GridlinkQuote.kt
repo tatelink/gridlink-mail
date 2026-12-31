@@ -50,6 +50,14 @@ data class GridlinkQuote(
      * label above an always-visible block should be one.
      */
     val label: String get() = attribution.lineSequence().first()
+
+    /**
+     * This quote after the writer changed its text to [edited]. Both parts then say what they
+     * wrote: the original's HTML cannot follow the change, and sending it along would deliver the
+     * very lines they took out.
+     */
+    fun withText(edited: String?): GridlinkQuote =
+        if (edited == null || edited == text) this else copy(html = htmlEscapeMultiline(edited), text = edited)
 }
 
 /**

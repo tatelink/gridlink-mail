@@ -199,4 +199,10 @@ class ImapSearchCommandTest {
     fun `a december bound rolls over into the next year`() {
         assertEquals("BEFORE 1-Jan-2027", keys(ImapSearchCriteria(beforeMillis = endOfDayMillis(2026, 12, 31))))
     }
+
+    @Test fun `text in the message asks for BODY, never TEXT, and declares its charset`() {
+        val both = ImapSearchCriteria(subject = "plan", body = " rent ")
+        assertEquals("SUBJECT \"plan\" BODY \"rent\"", buildImapSearch(both).keys)
+        assertEquals(true, buildImapSearch(ImapSearchCriteria(body = "caf\u00e9")).needsUtf8)
+    }
 }

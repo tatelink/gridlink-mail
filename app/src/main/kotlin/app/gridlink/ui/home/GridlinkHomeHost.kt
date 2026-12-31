@@ -28,6 +28,7 @@ import app.gridlink.R
 import app.gridlink.container
 import app.gridlink.core.data.account.StoredAccount
 import app.gridlink.core.data.settings.ThreadToolbarAction
+import app.gridlink.core.data.settings.mergedInboxAccounts
 import app.gridlink.push.PushController
 import app.gridlink.ui.gridlink.GridlinkApp
 import app.gridlink.ui.gridlink.GridlinkAttachment
@@ -136,7 +137,9 @@ fun GridlinkHomeHost(
     val scheduled by viewModel.scheduled.collectAsStateWithLifecycle()
     val snoozed by viewModel.snoozed.collectAsStateWithLifecycle()
     val menuCounts by viewModel.menuCounts.collectAsStateWithLifecycle()
-    val unifiedActive by viewModel.unified.collectAsStateWithLifecycle()
+    val merged by viewModel.mergedAccounts.collectAsStateWithLifecycle()
+    val unifiedActive = merged.isNotEmpty()
+    val leftOut by settings.mergedInboxExcluded.collectAsStateWithLifecycle(initialValue = emptySet())
 
     // 🔴 The push machinery's mirror of what the list is showing, and this is the only place that
     // knows. It decides which accounts a user-initiated arm may reseed silently, so a merged list
@@ -146,8 +149,8 @@ fun GridlinkHomeHost(
     // clears the mirror before it arms, and without the account in the key this effect would not
     // re-run to put it back, leaving a merged list mirrored as single. False during the arm is the
     // safe answer that switch wants; false forever afterwards is not.
-    LaunchedEffect(accountId, unifiedActive) {
-        PushController.unifiedInboxVisible = unifiedActive
+    LaunchedEffect(accountId, merged) {
+        PushController.mergedInboxVisible = merged
     }
     val calendar by davViewModel.calendar.collectAsStateWithLifecycle()
     val contacts by davViewModel.contacts.collectAsStateWithLifecycle()
@@ -180,7 +183,7 @@ fun GridlinkHomeHost(
     // Also null when the reader turned "Show All inboxes in the menu" off (Settings > Accounts):
     // the drawer then lists the account's own Inbox, exactly as it does with one account.
     val showAllInboxes by settings.showAllInboxes.collectAsStateWithLifecycle(initialValue = true)
-    val unified = remember(accounts, unifiedActive, accountDisplay, showAllInboxes) {
+    val unified = remember(accounts, unifiedActive, accountDisplay, showAllInboxes, leftOut) {
         val usable = accounts.filter { it.inboxId != null }
         if (usable.size < 2 || !showAllInboxes) {
             null
@@ -189,7 +192,9 @@ fun GridlinkHomeHost(
                 active = unifiedActive,
                 // Summed off the accounts themselves, which is where the per-account unread already
                 // lives. The folder tree beside this row belongs to ONE account and cannot answer it.
-                unread = usable.sumOf { it.unread },
+                unread = mergedInboxAccounts(usable.map { it.id }, leftOut).let { shown ->
+                    usable.filter { it.id in shown }.sumOf { it.unread }
+                },
                 accountLabel = accountDisplay,
             )
         }
@@ -511,6 +516,8 @@ fun GridlinkHomeHost(
             onSearchOpenChange = viewModel::setSearchOpen,
             onToggleThread = viewModel::toggleThread,
             onFilter = viewModel::filter,
+            onSortInbox = viewModel::sortInbox,
+            onSortFolder = viewModel::sortFolder,
             onAllowImages = viewModel::setImagesAllowed,
             onSetTag = viewModel::setTag,
             onManageTags = manageTags,

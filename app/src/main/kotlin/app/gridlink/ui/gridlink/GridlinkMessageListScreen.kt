@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import app.gridlink.GridlinkApplication
 import app.gridlink.R
 import app.gridlink.core.data.mail.MailFilter
+import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.theme.GridlinkDimens
 import app.gridlink.ui.theme.GridlinkMotion
 import app.gridlink.ui.theme.GridlinkRadii
@@ -432,6 +433,10 @@ fun GridlinkMessageListScreen(
      * Defaults to a no-op, so over the sample the rows still leave and nothing is written.
      */
     onMove: (Set<String>, String) -> Unit = { _, _ -> },
+    /** The folders mail was last moved to, for the top of the Move sheet. */
+    recentFolderIds: List<String> = emptyList(),
+    /** A new order was picked for the list. The supplier sorts, before the window's limit. */
+    onSort: (SortOrder) -> Unit = {},
     /** An open message is drawn over this list. See [GridlinkSearchPill]. */
     covered: Boolean = false,
 ) {
@@ -526,6 +531,14 @@ fun GridlinkMessageListScreen(
 
     // A new object for each new pair of lists, which is what the comparison is made on.
     GridlinkStayAtTop(listState, remember(humans, robots) { Any() })
+    val sort = mail?.sort ?: SortOrder.DATE_DESC
+    GridlinkTopOnSort(listState, sort)
+    // The order the rows on screen were read in, taken with them: headings for the new order over
+    // rows still in the old one would file mail under names that are not its own.
+    var rowsSort by remember { mutableStateOf(sort) }
+    val groups = remember(humans, rowsSort) {
+        gridlinkMailGroups(humans, rowsSort).filter { it.title != GridlinkSection.AUTOMATED.title }
+    }
 
     // Re-seed from the cache whenever it changes. See the 🔴 on [mail] for why this screen holds
     // copies at all rather than rendering the flow directly.
@@ -540,6 +553,7 @@ fun GridlinkMessageListScreen(
         val bundled = content.bundle?.messages.orEmpty()
         humans = content.humans
         robots = bundled
+        rowsSort = content.sort
         val present = (content.humans + bundled).mapTo(mutableSetOf()) { it.id }
         removedIds = removedIds intersect present
     }
@@ -800,6 +814,15 @@ fun GridlinkMessageListScreen(
                 )
             }
 
+            GridlinkSelectionAction.STAR,
+            GridlinkSelectionAction.UNSTAR,
+            -> {
+                val star = action == GridlinkSelectionAction.STAR
+                edit(ids) { it.copy(starred = star) }
+                onAction(ids, if (star) GridlinkMailAction.STAR else GridlinkMailAction.UNSTAR)
+                onSelectedIdsChange(emptySet())
+            }
+
             GridlinkSelectionAction.MARK_READ,
             GridlinkSelectionAction.MARK_UNREAD,
             -> {
@@ -909,10 +932,6 @@ fun GridlinkMessageListScreen(
     // ⚠️ Rows mid-collapse are excluded through [isPresent]. They are still in these lists so their
     // exit can animate, but they have already left the inbox, and re-ticking one would strand an
     // archived message under the toolbar.
-    val selectableIds: Set<String> = remember(humans, robots, removedIds) {
-        (humans + robots).filter(::isPresent).mapTo(mutableSetOf()) { it.id }
-    }
-    val allSelected = selectableIds.isNotEmpty() && selectedIds.containsAll(selectableIds)
 
     // Search replaces the list wholesale rather than filtering it in place: hits come from the
     // whole account, so most of them are not IN this list to be filtered toward. `selecting`
@@ -938,7 +957,33 @@ fun GridlinkMessageListScreen(
     // folded screen leaves exactly one letter and a "…", a shape that reads as a rendering fault
     // rather than as a title making room.
     var searchOpen by remember { mutableStateOf(initialSearchExpanded) }
-    val searchActive = (activeQuery.isNotEmpty() || (searchOpen && (filter.hasFrom || filter.hasTo))) && !selecting
+    // A typed filter narrows the inbox; this is its switch to all mail, which only a search reaches.
+    var filterEverywhere by rememberSaveable { mutableStateOf(false) }
+    val filterSwitch = mail != null && filter.hasTyped && !searchOpen && activeQuery.isEmpty()
+    LaunchedEffect(filterSwitch) { if (!filterSwitch) filterEverywhere = false }
+    LaunchedEffect(filterEverywhere) { if (filterEverywhere) onSearchOpenChange(true) }
+    val lookEverywhere: (Boolean) -> Unit = { everywhere ->
+        filterEverywhere = everywhere
+        onSelectedIdsChange(emptySet())
+        if (everywhere) onSearchQuery("", null)
+        onSearchOpenChange(everywhere)
+    }
+    val searchActive = activeQuery.isNotEmpty() || (searchOpen && filter.hasTyped) ||
+        (filterSwitch && filterEverywhere)
+
+    // What a tick can land on, which is whatever list is on screen: the results while a search is
+    // up, the inbox otherwise. Select all over a search must never reach mail it did not find.
+    val found = when {
+        !searchActive -> null
+        mail != null -> mail.search
+        else -> gridlinkSampleSearch(activeQuery, humans.filter(::isPresent), robots.filter(::isPresent))
+    }
+    val selectable = found?.results ?: (humans + robots).filter(::isPresent)
+    val selectableIds: Set<String> = remember(selectable) { selectable.mapTo(mutableSetOf()) { it.id } }
+    val allSelected = selectableIds.isNotEmpty() && selectedIds.containsAll(selectableIds)
+    val allStarred = selectable.filter { it.id in selectedIds }.let { picked ->
+        picked.isNotEmpty() && picked.all { it.starred }
+    }
     // Faded rather than removed from the layout. The header keeps its weight either way, so the
     // pill lands in the same place whichever this is, and nothing in the row moves sideways when
     // the title goes; only the ink changes. Removing it would hand the pill the whole row and the
@@ -953,6 +998,10 @@ fun GridlinkMessageListScreen(
     // was open when the selection began would leave `searchOpen` stuck true and hide the
     // "n selected" readout, which is the one thing the header has to show in that mode.
     val titleHidden = searchOpen && !selecting
+    // The pill leaves the header while rows are ticked. Coming back it must not ask for the keyboard
+    // again, which would cover the results the reader is still working through.
+    var resumingSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(selecting, searchOpen) { resumingSearch = selecting && searchOpen }
     val titleAlpha by animateFloatAsState(
         targetValue = if (titleHidden) 0f else 1f,
         animationSpec = if (titleHidden) tween(90) else tween(220),
@@ -1029,7 +1078,9 @@ fun GridlinkMessageListScreen(
                         searchQuery = it
                         onSearchQuery(it, searchFolderId)
                     },
-                    initiallyExpanded = initialSearchExpanded,
+                    // Still open after a selection made in its results, which draws over the pill.
+                    initiallyExpanded = searchOpen,
+                    focusOnOpen = !resumingSearch,
                     onExpandedChange = {
                         searchOpen = it
                         onSearchOpenChange(it)
@@ -1079,11 +1130,24 @@ fun GridlinkMessageListScreen(
                 bottom = GridlinkSpacing.s8,
             ),
             tagDefinitions = tagDefinitions,
+            // Not over search results: those are newest first whatever the inbox is in.
+            trailing = if (mail != null && !searchActive) {
+                { GridlinkSortButton(sort = mail.sort, onSort = onSort) }
+            } else {
+                null
+            },
         )
         // The list's own top edge, so the chips read as chrome belonging to the panel rather than
         // as a row of the list. Full width, unlike the row dividers, because nothing is indented
         // past it.
         GridlinkRowDivider(startInset = 0.dp)
+        if (filterSwitch) {
+            GridlinkScopeSwitch(
+                here = stringResource(if (inboxId == null) R.string.inbox_all_inboxes else R.string.folder_inbox),
+                isHere = !filterEverywhere,
+                onChange = { here -> lookEverywhere(!here) },
+            )
+        }
         Box(
             modifier = Modifier
                 // ⚠️ weight, not fillMaxSize: this Box is a Column child now, and a child that asks
@@ -1168,14 +1232,11 @@ fun GridlinkMessageListScreen(
                         filter,
                         tagDefinitions.firstOrNull { it.keyword == filter.tag }?.label?.ifBlank { null },
                     ),
-                    search = if (mail != null) {
-                        mail.search
-                    } else {
-                        gridlinkSampleSearch(activeQuery, humans, robots)
-                    },
+                    search = found,
                     gutter = gutter,
                     currentId = currentId,
-                    scope = inboxId?.let { id ->
+                    // A filter without a search has the switch above, over the list as well.
+                    scope = inboxId?.takeIf { !filterSwitch }?.let { id ->
                         GridlinkSearchScope(id, stringResource(R.string.folder_inbox), searchHere) { here ->
                             searchHere = here
                             onSearchQuery(searchQuery, id.takeIf { here })
@@ -1185,6 +1246,8 @@ fun GridlinkMessageListScreen(
                     // elsewhere in the account is not in them. The results list clears its own
                     // dot, and the durable mark-read rides on the open, as it always does.
                     onOpenMessage = onOpenMessage,
+                    selectedIds = selectedIds,
+                    onSelectedIdsChange = onSelectedIdsChange,
                 )
                 return@Box
             }
@@ -1373,14 +1436,9 @@ fun GridlinkMessageListScreen(
                 }
 
                 // The timeline: people only.
-                GridlinkSection.entries
-                    .filter { it != GridlinkSection.AUTOMATED }
-                    .forEach { section ->
-                        val inSection = humans.filter { it.section == section }
-                        if (inSection.isEmpty()) return@forEach
-                        item(key = "label-${section.name}") {
-                            GridlinkSectionLabel(stringResource(section.title), gutter = gutter)
-                        }
+                groups.forEach { group ->
+                        val inSection = group.rows
+                        item(key = "label-${group.key}") { GridlinkGroupLabel(group, gutter = gutter) }
                         items(
                             count = inSection.size,
                             key = { index -> inSection[index].id },
@@ -1544,8 +1602,10 @@ fun GridlinkMessageListScreen(
             // and so does the sample, but a top-level-only search would fail silently on a server
             // that does not, and the failure is the Inbox being offered as a place to move mail it
             // is already in.
+            recentIds = recentFolderIds,
+            // Search results come from every folder, so there is no one place they are all in.
             excludeId = gridlinkMoveTargets(folders)
-                .firstOrNull { it.folder.role == GridlinkFolderRole.INBOX }
+                .firstOrNull { !searchActive && it.folder.role == GridlinkFolderRole.INBOX }
                 ?.folder
                 ?.id,
         )
@@ -1557,6 +1617,7 @@ fun GridlinkMessageListScreen(
     if (moreOpen && selecting) {
         GridlinkSelectionMoreSheet(
             count = selectedIds.size,
+            allStarred = allStarred,
             onDismiss = { moreOpen = false },
             onAction = { action ->
                 moreOpen = false
@@ -1578,8 +1639,10 @@ fun GridlinkMessageListScreen(
  * up from the bottom, over it on a small screen.
  */
 @Composable
-private fun GridlinkSelectionMoreSheet(
+internal fun GridlinkSelectionMoreSheet(
     count: Int,
+    /** Every ticked message already has its star, so the row takes them off instead. */
+    allStarred: Boolean,
     onDismiss: () -> Unit,
     onAction: (GridlinkSelectionAction) -> Unit,
 ) {
@@ -1589,7 +1652,8 @@ private fun GridlinkSelectionMoreSheet(
             icon = Icons.Outlined.MoreHoriz,
         )
         GridlinkSheetDivider()
-        GridlinkSelectionAction.entries.filterNot { it.inPill }.forEach { action ->
+        val spent = if (allStarred) GridlinkSelectionAction.STAR else GridlinkSelectionAction.UNSTAR
+        GridlinkSelectionAction.entries.filterNot { it.inPill || it == spent }.forEach { action ->
             GridlinkSheetAction(
                 label = stringResource(action.label),
                 icon = action.icon,
@@ -1627,6 +1691,28 @@ private fun gridlinkSampleSearch(
     },
 )
 
+/** [here], or all mail: the one switch a search and a typed filter share. */
+@Composable
+private fun GridlinkScopeSwitch(here: String, isHere: Boolean, onChange: (here: Boolean) -> Unit) {
+    GridlinkPillTrack(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = GridlinkSpacing.s16)
+            .padding(top = GridlinkSpacing.s12),
+    ) {
+        val choices = listOf(here to true, stringResource(R.string.folder_all) to false)
+        choices.forEach { (label, choice) ->
+            GridlinkPillChoice(
+                label = label,
+                active = isHere == choice,
+                onClick = { onChange(choice) },
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 /** The switch over a search's results: the folder the search was opened in, or all mail. */
 @Immutable
 internal data class GridlinkSearchScope(
@@ -1651,26 +1737,13 @@ internal fun GridlinkSearchResults(
     scope: GridlinkSearchScope?,
     onOpenMessage: (GridlinkMessage) -> Unit,
     emptyQueryLabel: String = "",
+    /** The ticked results. A long press ticks the first one, and from then on a tap toggles. */
+    selectedIds: Set<String> = emptySet(),
+    onSelectedIdsChange: ((Set<String>) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize()) {
         if (scope != null) {
-            GridlinkPillTrack(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = GridlinkSpacing.s16)
-                    .padding(top = GridlinkSpacing.s12),
-            ) {
-                val choices = listOf(scope.folderName to true, stringResource(R.string.folder_all) to false)
-                choices.forEach { (label, here) ->
-                    GridlinkPillChoice(
-                        label = label,
-                        active = scope.here == here,
-                        onClick = { scope.onChange(here) },
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                    )
-                }
-            }
+            GridlinkScopeSwitch(here = scope.folderName, isHere = scope.here, onChange = scope.onChange)
         }
         Box(Modifier.weight(1f)) {
             GridlinkSearchAnswer(
@@ -1681,6 +1754,8 @@ internal fun GridlinkSearchResults(
                 gutter = gutter,
                 currentId = currentId,
                 onOpenMessage = onOpenMessage,
+                selectedIds = selectedIds,
+                onSelectedIdsChange = onSelectedIdsChange,
             )
         }
     }
@@ -1697,9 +1772,9 @@ internal fun GridlinkSearchResults(
  * that says "invoice" would be wrong in the worst way, which is almost-right.
  *
  * ## What the rows deliberately do not do
- * No swipes, no long-press, no selection. A result row is a way to FIND a message, and the thread
- * it opens has every action; a swipe here would also need [GridlinkMessageListScreen.removedIds]-style
- * exit choreography over a list that a newer answer can replace wholesale at any emission.
+ * No swipes: one would need [GridlinkMessageListScreen.removedIds]-style exit choreography over a
+ * list that a newer answer can replace wholesale at any emission. A long press ticks a result, and
+ * the toolbar then acts on every ticked one.
  */
 @Composable
 private fun GridlinkSearchAnswer(
@@ -1710,6 +1785,9 @@ private fun GridlinkSearchAnswer(
     currentId: String?,
     onOpenMessage: (GridlinkMessage) -> Unit,
     emptyQueryLabel: String = "",
+    /** The ticked results. A long press ticks the first one, and from then on a tap toggles. */
+    selectedIds: Set<String> = emptySet(),
+    onSelectedIdsChange: ((Set<String>) -> Unit)? = null,
 ) {
     // 🔴 A result tap puts the keyboard away. The search field keeps focus after the query is typed,
     // so without this the reader opened with the IME still covering half the message (Brandon,
@@ -1812,16 +1890,34 @@ private fun GridlinkSearchAnswer(
                 key = { index -> "search-${inSection[index].id}" },
             ) { index ->
                 val message = inSection[index]
-                Column {
+                Column(Modifier.animateItem()) {
                     GridlinkMessageRow(
                         message = if (message.id in readIds) message.copy(unread = false) else message,
-                        onClick = {
+                        selected = message.id in selectedIds,
+                        onLongClick = onSelectedIdsChange?.let { change ->
+                            {
+                                keyboard?.hide()
+                                focusManager.clearFocus()
+                                change(selectedIds + message.id)
+                            }
+                        },
+                        onClick = click@{
+                            if (selectedIds.isNotEmpty() && onSelectedIdsChange != null) {
+                                onSelectedIdsChange(
+                                    if (message.id in selectedIds) {
+                                        selectedIds - message.id
+                                    } else {
+                                        selectedIds + message.id
+                                    },
+                                )
+                                return@click
+                            }
                             keyboard?.hide()
                             focusManager.clearFocus()
                             readIds = readIds + message.id
                             onOpenMessage(message)
                         },
-                        current = message.id == currentId,
+                        current = message.id == currentId && selectedIds.isEmpty(),
                         gutter = gutter,
                         // 🔴 The ONLY call site that passes this. It turns on the row's third line,
                         // which every other list refuses at the price named in GridlinkMessageRow's

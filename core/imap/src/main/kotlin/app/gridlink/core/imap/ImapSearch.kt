@@ -26,6 +26,7 @@ data class ImapSearchCriteria(
     val from: String = "",
     val recipient: String = "",
     val subject: String = "",
+    val body: String = "",
     val flagged: Boolean = false,
     val afterMillis: Long? = null,
     val beforeMillis: Long? = null,
@@ -65,12 +66,16 @@ private val IMAP_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d-MMM-uu
  * - `FLAGGED` takes no argument and is the cheapest key there is (a flag test, no header or body
  *   to open), so it goes FIRST: servers evaluate left to right, and it is the key most likely to
  *   throw away the bulk of the folder before anything expensive is read.
+ * - [headersOnly] asks for the free text in From, Subject, To and Cc instead of the whole message.
+ *   A server without a text index opens every message for `TEXT`, and minutes per folder is an
+ *   answer nobody waits for; these four it usually has at hand.
  */
-fun buildImapSearch(criteria: ImapSearchCriteria): ImapSearchCommand {
+fun buildImapSearch(criteria: ImapSearchCriteria, headersOnly: Boolean = false): ImapSearchCommand {
     val keys = mutableListOf<String>()
     val from = criteria.from.trim()
     val recipient = criteria.recipient.trim()
     val subject = criteria.subject.trim()
+    val body = criteria.body.trim()
     val text = criteria.text.trim()
 
     if (criteria.flagged) keys += "FLAGGED"
@@ -80,9 +85,13 @@ fun buildImapSearch(criteria: ImapSearchCriteria): ImapSearchCommand {
     criteria.afterMillis?.let { keys += "SINCE ${imapDay(it)}" }
     criteria.beforeMillis?.let { keys += "BEFORE ${imapDay(it, plusDays = 1)}" }
     // Full-text last: it is the most expensive key, and servers evaluate left to right.
-    if (text.isNotEmpty()) keys += "TEXT ${quote(text)}"
+    if (body.isNotEmpty()) keys += "BODY ${quote(body)}"
+    if (text.isNotEmpty()) {
+        val term = quote(text)
+        keys += if (headersOnly) "OR FROM $term OR SUBJECT $term OR TO $term CC $term" else "TEXT $term"
+    }
 
-    val needsUtf8 = listOf(text, from, recipient, subject).any { value -> value.any { it.code > 127 } }
+    val needsUtf8 = listOf(text, from, recipient, subject, body).any { value -> value.any { it.code > 127 } }
     return ImapSearchCommand(keys = keys.joinToString(" ").ifEmpty { "ALL" }, needsUtf8 = needsUtf8)
 }
 

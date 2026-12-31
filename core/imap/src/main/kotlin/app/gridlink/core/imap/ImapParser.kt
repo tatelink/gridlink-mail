@@ -70,7 +70,7 @@ internal class ImapParser(private val input: InputStream) {
         val tokens = mutableListOf<Any?>()
         while (true) {
             when (peek()) {
-                -1 -> throw ImapException("Connection closed")
+                -1 -> throw ImapConnectionLost("Connection closed")
                 '\r'.code -> { read(); if (peek() == '\n'.code) read(); return tokens }
                 '\n'.code -> { read(); return tokens }
                 ' '.code -> read()

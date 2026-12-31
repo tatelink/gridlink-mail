@@ -178,7 +178,7 @@ class JmapSearchScopeTest {
         check(start >= 0) { "MailRepository no longer declares search(credentials, query, limit)" }
         val jmap = source.indexOf("val ctx = connect(credentials)", start)
         check(jmap > start) { "MailRepository.search no longer connects before its JMAP branch" }
-        val end = source.indexOf("suspend fun search(accounts:", jmap)
+        val end = source.indexOf("suspend fun searchProgressive(", jmap)
         check(end > jmap) { "MailRepository no longer declares the unified search(accounts, …) after it" }
         return source.substring(jmap, end)
     }

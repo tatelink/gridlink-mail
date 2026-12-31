@@ -9,6 +9,9 @@ package app.gridlink.core.jmap.model
  * alias in copy WAS received at that address, so splitting the two would silently drop half
  * the expected hits on an account with aliases or shared mailboxes.
  *
+ * [body] is the message text alone, where [text] also answers from the headers: "Text in the
+ * message" on the filter sheet must not list a mail because its sender happens to match.
+ *
  * [flagged] keeps only starred/flagged messages. It exists because 1.4.5 stopped pinning flagged
  * messages to the top of the list, which was in practice the only way to find them again: the
  * "flagged first" sort only reorders the folder you are standing in, and most IMAP servers expose
@@ -20,6 +23,7 @@ data class SearchQuery(
     val from: String = "",
     val recipient: String = "",
     val subject: String = "",
+    val body: String = "",
     val hasAttachment: Boolean = false,
     val flagged: Boolean = false,
     val afterMillis: Long? = null,
@@ -29,5 +33,6 @@ data class SearchQuery(
     // my starred mail), and treating it as empty would leave the Search button doing nothing.
     fun isEmpty(): Boolean =
         text.isBlank() && from.isBlank() && recipient.isBlank() && subject.isBlank() &&
+            body.isBlank() &&
             !hasAttachment && !flagged && afterMillis == null && beforeMillis == null
 }

@@ -17,12 +17,15 @@ import app.gridlink.core.data.account.MailEndpoint
 import app.gridlink.core.data.account.MailProtocol
 import app.gridlink.core.data.account.OAuthCredentials
 import app.gridlink.core.data.account.StoredIdentity
-import app.gridlink.core.data.filter.FilterRule
-import app.gridlink.core.data.filter.SieveCodec
-import app.gridlink.core.data.db.EmailDao
-import app.gridlink.core.data.db.EmailFtsDao
+import app.gridlink.core.data.db.ContactRow
 import app.gridlink.core.data.db.EmailBodyDao
 import app.gridlink.core.data.db.EmailBodyEntity
+import app.gridlink.core.data.db.EmailDao
+import app.gridlink.core.data.db.EmailEntity
+import app.gridlink.core.data.db.EmailFtsDao
+import app.gridlink.core.data.db.EmailKeywords
+import app.gridlink.core.data.db.MailboxDao
+import app.gridlink.core.data.db.MailboxIdRole
 import app.gridlink.core.data.db.OutboxAttachment
 import app.gridlink.core.data.db.OutboxAttachments
 import app.gridlink.core.data.db.OutboxDao
@@ -31,58 +34,56 @@ import app.gridlink.core.data.db.OutboxEntity
 import app.gridlink.core.data.db.OutboxLogic
 import app.gridlink.core.data.db.OutboxState
 import app.gridlink.core.data.db.PurgeSnapshotDao
+import app.gridlink.core.data.db.RecentContactDao
+import app.gridlink.core.data.db.RecentContactEntity
 import app.gridlink.core.data.db.ScheduledSendDao
 import app.gridlink.core.data.db.ScheduledSendEntity
 import app.gridlink.core.data.db.SnoozedDao
 import app.gridlink.core.data.db.SnoozedEntity
 import app.gridlink.core.data.db.SnoozedListRow
-import app.gridlink.core.data.db.ContactRow
-import app.gridlink.core.data.db.RecentContactDao
-import app.gridlink.core.data.db.RecentContactEntity
-import app.gridlink.core.data.db.EmailEntity
-import app.gridlink.core.data.db.EmailKeywords
-import app.gridlink.core.data.db.MailboxDao
-import app.gridlink.core.data.db.MailboxIdRole
+import app.gridlink.core.data.db.ThreadWindowRow
+import app.gridlink.core.data.filter.FilterRule
+import app.gridlink.core.data.filter.SieveCodec
 import app.gridlink.core.data.getOrElseUnlessCancelled
 import app.gridlink.core.data.net.ImapEndpoints
 import app.gridlink.core.data.net.MailSrv
 import app.gridlink.core.data.net.SrvResolver
+import app.gridlink.core.data.pgp.PgpDecrypted
 import app.gridlink.core.data.pgp.PgpEngine
+import app.gridlink.core.data.pgp.PgpMode
+import app.gridlink.core.data.pgp.PgpResult
+import app.gridlink.core.data.pgp.PgpSignatureState
 import app.gridlink.core.data.settings.SettingsRepository
 import app.gridlink.core.data.settings.SortOrder
-import app.gridlink.core.jmap.BasicAuth
-import app.gridlink.core.jmap.ContentTooLargeException
-import app.gridlink.core.jmap.DownloadLimits
-import app.gridlink.core.jmap.BearerAuth
-import app.gridlink.core.jmap.DeviceAuthorization
-import app.gridlink.core.jmap.DeviceTokenResult
-import app.gridlink.core.jmap.OAuthClient
-import app.gridlink.core.jmap.OAuthMetadata
-import app.gridlink.core.jmap.OAuthTokens
-import app.gridlink.core.jmap.Jmap
-import app.gridlink.core.jmap.JmapAuth
-import app.gridlink.core.jmap.JmapClient
-import app.gridlink.core.jmap.JmapException
 import app.gridlink.core.imap.CryptoEnvelope
 import app.gridlink.core.imap.CryptoKind
 import app.gridlink.core.imap.ImapUidValidityChanged
-import app.gridlink.core.imap.decodeMailboxPath
 import app.gridlink.core.imap.MimeBody
 import app.gridlink.core.imap.MimeParser
 import app.gridlink.core.imap.OutgoingAttachment
 import app.gridlink.core.imap.OutgoingMessage
 import app.gridlink.core.imap.OutgoingMime
-import app.gridlink.core.data.pgp.PgpDecrypted
-import app.gridlink.core.data.pgp.PgpMode
-import app.gridlink.core.data.pgp.PgpResult
-import app.gridlink.core.data.pgp.PgpSignatureState
+import app.gridlink.core.imap.decodeMailboxPath
+import app.gridlink.core.jmap.BasicAuth
+import app.gridlink.core.jmap.BearerAuth
+import app.gridlink.core.jmap.ContentTooLargeException
+import app.gridlink.core.jmap.DeviceAuthorization
+import app.gridlink.core.jmap.DeviceTokenResult
+import app.gridlink.core.jmap.DownloadLimits
+import app.gridlink.core.jmap.Jmap
+import app.gridlink.core.jmap.JmapAuth
+import app.gridlink.core.jmap.JmapClient
+import app.gridlink.core.jmap.JmapException
+import app.gridlink.core.jmap.OAuthClient
+import app.gridlink.core.jmap.OAuthMetadata
+import app.gridlink.core.jmap.OAuthTokens
 import app.gridlink.core.jmap.model.Email
 import app.gridlink.core.jmap.model.EmailAddress
 import app.gridlink.core.jmap.model.EmailBodyPart
 import app.gridlink.core.jmap.model.EmailBodyValue
 import app.gridlink.core.jmap.model.EmailHeader
-import app.gridlink.core.jmap.model.Mailbox
 import app.gridlink.core.jmap.model.JmapSession
+import app.gridlink.core.jmap.model.Mailbox
 import app.gridlink.core.jmap.model.PushSubscription
 import app.gridlink.core.jmap.model.Quota
 import app.gridlink.core.jmap.model.SearchQuery
@@ -92,19 +93,18 @@ import app.gridlink.core.jmap.model.isBodyImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -706,8 +706,15 @@ data class InboxRow(
  * than the `(accountId, mailboxId)` pair the paged list scopes with. Sync depth is an account
  * setting; a merged list that imposed one account's depth on another would silently shorten the
  * mailbox of whoever configured the deeper window. See [MailRepository.observeUnifiedWindow].
+ *
+ * [textIds] are the messages the server's body search found for [MailFilter.text] in this mailbox.
  */
-data class InboxScope(val accountId: String, val mailboxId: String, val limit: Int)
+data class InboxScope(
+    val accountId: String,
+    val mailboxId: String,
+    val limit: Int,
+    val textIds: List<String> = emptyList(),
+)
 
 /**
  * An [InboxRow] with the account it came out of still attached.
@@ -3645,6 +3652,18 @@ class MailRepository(
         return refiled.map { it.toEmail() }
     }
 
+    /**
+     * [emailIds] without the ones already in [mailboxId]. Search results come from every folder, so a
+     * selection of them can hold mail that is where it is being sent, and moving that onto itself
+     * would drop it from the cached folder until the next sync put it back.
+     */
+    suspend fun notYetIn(credentials: AccountCredentials, emailIds: List<String>, mailboxId: String): List<String> {
+        val cached = emailIds.chunked(MAX_CHANGES)
+            .flatMap { emailDao.emailsByIds(credentials.id, it) }
+            .associate { it.id to it.mailboxId }
+        return emailIds.filterNot { (ImapMailService.mailboxOf(it) ?: cached[it]) == mailboxId }
+    }
+
     /** Move a whole selection (one account) to [targetMailboxId]. */
     suspend fun moveAllToMailbox(credentials: AccountCredentials, emailIds: List<String>, targetMailboxId: String): BulkResult {
         if (emailIds.isEmpty()) return BulkResult.EMPTY
@@ -4526,51 +4545,6 @@ class MailRepository(
     }
 
     /**
-     * Unified search across several accounts (the unified-inbox / dedicated-search case).
-     * Each account's [search] runs in parallel; every hit is tagged with its local
-     * accountId so results open in the right account and show the right account colour.
-     *
-     * An account that fails is skipped so one unreachable account doesn't sink the search — but
-     * it is LOGGED and it makes the answer incomplete, rather than being passed off as the whole
-     * result: an account vanishing without a trace is indistinguishable, on screen, from an
-     * account that simply holds no match.
-     *
-     * Results are merged fairly per account, de-duplicated, sorted newest-first and capped at
-     * [limit] — see [mergeAccountSearches].
-     */
-    suspend fun search(accounts: List<AccountCredentials>, query: SearchQuery, limit: Int = 100): MailSearchResult {
-        if (query.isEmpty() || accounts.isEmpty()) return MailSearchResult(emptyList())
-        if (accounts.size == 1) {
-            val only = accounts.first()
-            val one = search(only, query, limit)
-            return one.copy(emails = one.emails.map { it.copy(accountId = only.id) })
-        }
-        val perAccount = coroutineScope {
-            accounts.map { credentials ->
-                async {
-                    runCatching {
-                        val hits = search(credentials, query, limit)
-                        hits.copy(emails = hits.emails.map { it.copy(accountId = credentials.id) })
-                    }.onFailure { error ->
-                        // Cancellation (a new keystroke, the screen closing) is not a failure and
-                        // must keep propagating — runCatching catches it like any other throwable.
-                        if (error is CancellationException) throw error
-                        // The account id is a local UUID and the message never carries the
-                        // credential (see AccountStore's warning): this is the only trace a
-                        // dropped account leaves, so it must exist.
-                        android.util.Log.w(
-                            "MailSearch",
-                            "account ${credentials.id} dropped from unified search: " +
-                                "${error.javaClass.simpleName}: ${error.message}",
-                        )
-                    }.getOrDefault(MailSearchResult(emptyList(), complete = false))
-                }
-            }.awaitAll()
-        }
-        return mergeAccountSearches(perAccount, limit)
-    }
-
-    /**
      * Progressive whole-account search: on IMAP, emits cumulative [MailSearchResult] snapshots via
      * [onProgress] after each folder that produces matches so a 50-100+ subfolder mailbox starts
      * showing server hits immediately instead of waiting for the entire folder walk to finish.
@@ -4603,6 +4577,24 @@ class MailRepository(
             emails = hits.messages.map { it.toEmail() },
             complete = imapSearchComplete(known, hits.complete, hits.messages.size, limit),
         )
+    }
+
+    /** [searchProgressive] over several accounts: each one's hits show as they come, whoever is slow. */
+    suspend fun searchProgressive(
+        accounts: List<AccountCredentials>,
+        query: SearchQuery,
+        limit: Int = 50,
+        onProgress: suspend (MailSearchResult) -> Unit,
+    ): MailSearchResult = searchAccountsProgressively(
+        accountIds = accounts.map { it.id },
+        limit = limit,
+        onProgress = onProgress,
+        onAccountFailed = { id, error ->
+            // The account id is a local UUID and the message never carries the credential.
+            android.util.Log.w("MailSearch", "account $id dropped from search: ${error.message}")
+        },
+    ) { accountId, onPartial ->
+        searchProgressive(accounts.first { it.id == accountId }, query, limit, onPartial)
     }
 
     /** Populate `mailboxDao` on a dedicated connection if an IMAP account's folder list was never synced. */
@@ -4781,25 +4773,67 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<Email>> {
-        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
-        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
-        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
-        return emailDao.observeMailboxWindow(
-            accountId = accountId,
-            mailboxId = mailboxId,
-            limit = sqlLimit,
+        sort: SortOrder = SortOrder.DATE_DESC,
+    ): Flow<List<Email>> =
+        flatWindow(InboxScope(accountId, mailboxId, limit), filter, sort)
+            .map { rows -> rows.sortedWith(flatOrder(sort)).map { it.second } }
+
+    /** One scope's flat window: each cached row with the [Email] it maps to. */
+    private fun flatWindow(
+        scope: InboxScope,
+        filter: MailFilter,
+        sort: SortOrder,
+    ): Flow<List<Pair<EmailEntity, Email>>> =
+        emailDao.observeMailboxWindow(
+            accountId = scope.accountId,
+            mailboxId = scope.mailboxId,
+            limit = scope.sqlLimit(filter),
             unread = filter.unread,
             starred = filter.starred,
             withAttachment = filter.hasAttachment,
             tagLike = filter.tag?.let(EmailKeywords::likePattern),
-            fromQuery = fromQuery,
-            toQuery = toQuery,
+            fromQuery = filter.from.needle(),
+            toQuery = filter.to.needle(),
+            subjectQuery = filter.subject.needle(),
+            textQuery = filter.text.needle(),
+            textIds = scope.textIds,
+            sort = sort.name,
         ).map { rows ->
-            val mapped = rows.map { it.toEmail() }
-            if (toQuery != null) mapped.filter { it.matchesFilter(filter) }.take(limit) else mapped
+            rows.map { it to it.toEmail() }.verified(scope, filter) { it.second }
         }
-    }
+
+    /** [flatWindow] with one row per thread. */
+    private fun threadWindow(
+        scope: InboxScope,
+        filter: MailFilter,
+        sort: SortOrder,
+    ): Flow<List<Pair<ThreadWindowRow, Email>>> =
+        emailDao.observeMailboxThreadWindow(
+            accountId = scope.accountId,
+            mailboxId = scope.mailboxId,
+            limit = scope.sqlLimit(filter),
+            unread = filter.unread,
+            starred = filter.starred,
+            withAttachment = filter.hasAttachment,
+            tagLike = filter.tag?.let(EmailKeywords::likePattern),
+            fromQuery = filter.from.needle(),
+            toQuery = filter.to.needle(),
+            subjectQuery = filter.subject.needle(),
+            textQuery = filter.text.needle(),
+            textIds = scope.textIds,
+            sort = sort.name,
+        ).map { rows ->
+            rows.map { it to it.email.toEmail() }.verified(scope, filter) { it.second }
+        }
+
+    private fun String.needle(): String? = trim().lowercase().ifEmpty { null }
+
+    /** Recipient matches are only approximate in SQL, so that filter reads deeper and re-checks. */
+    private fun InboxScope.sqlLimit(filter: MailFilter): Int =
+        if (filter.hasTo) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
+
+    private fun <T> List<T>.verified(scope: InboxScope, filter: MailFilter, email: (T) -> Email): List<T> =
+        if (filter.hasTo) filter { email(it).matchesRecipient(filter) }.take(scope.limit) else this
 
     /**
      * [observeMailboxWindow] with conversation view on: the same window, one row per thread.
@@ -4820,27 +4854,13 @@ class MailRepository(
         mailboxId: String,
         limit: Int,
         filter: MailFilter,
-    ): Flow<List<InboxRow>> {
-        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
-        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
-        val sqlLimit = if (toQuery != null) maxOf(limit, limit * RECIPIENT_FILTER_HEADROOM) else limit
-        return emailDao.observeMailboxThreadWindow(
-            accountId = accountId,
-            mailboxId = mailboxId,
-            limit = sqlLimit,
-            unread = filter.unread,
-            starred = filter.starred,
-            withAttachment = filter.hasAttachment,
-            tagLike = filter.tag?.let(EmailKeywords::likePattern),
-            fromQuery = fromQuery,
-            toQuery = toQuery,
-        ).map { rows ->
-            val mapped = rows.map {
-                InboxRow(email = it.email.toEmail(), threadCount = it.threadCount, unread = it.threadUnread)
+        sort: SortOrder = SortOrder.DATE_DESC,
+    ): Flow<List<InboxRow>> =
+        threadWindow(InboxScope(accountId, mailboxId, limit), filter, sort).map { rows ->
+            rows.sortedWith(threadOrder(sort)).map { (row, email) ->
+                InboxRow(email = email, threadCount = row.threadCount, unread = row.threadUnread)
             }
-            if (toQuery != null) mapped.filter { it.email.matchesFilter(filter) }.take(limit) else mapped
         }
-    }
 
     /**
      * [observeMailboxWindow] over every account at once: the unified inbox's flat rows.
@@ -4867,46 +4887,23 @@ class MailRepository(
      * `SyncWindow.limit`, and cutting the union back to one of them would hide mail the app has
      * already fetched and still holds, on a list with no second page to find it in.
      */
-    fun observeUnifiedWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
+    fun observeUnifiedWindow(
+        scopes: List<InboxScope>,
+        filter: MailFilter,
+        sort: SortOrder = SortOrder.DATE_DESC,
+    ): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
-        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
-        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
-        val perAccount = scopes.map { scope ->
-            val sqlLimit = if (toQuery != null) {
-                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
-            } else {
-                scope.limit
-            }
-            emailDao.observeMailboxWindow(
-                accountId = scope.accountId,
-                mailboxId = scope.mailboxId,
-                limit = sqlLimit,
-                unread = filter.unread,
-                starred = filter.starred,
-                withAttachment = filter.hasAttachment,
-                tagLike = filter.tag?.let(EmailKeywords::likePattern),
-                fromQuery = fromQuery,
-                toQuery = toQuery,
-            )
-        }
-        return combine(perAccount) { windows ->
+        val order = flatOrder(sort)
+        return combine(scopes.map { flatWindow(it, filter, sort) }) { windows ->
             // Tagged from the SCOPE the flow was built from, not from a column on the row. The two
             // agree today, and taking it from the scope means they cannot start disagreeing.
             scopes.indices
-                .flatMap { i ->
-                    val mapped = windows[i].map { it to it.toEmail() }
-                    val kept = if (toQuery != null) {
-                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
-                    } else {
-                        mapped
-                    }
-                    kept.map { (entity, email) -> Triple(scopes[i].accountId, entity, email) }
-                }
-                .sortedByDescending { it.second.sortKey }
-                .map { (account, entity, email) ->
+                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .sortedWith { a, b -> order.compare(a.second, b.second) }
+                .map { (account, row) ->
                     ScopedInboxRow(
                         accountId = account,
-                        row = InboxRow(email, threadCount = 1, unread = !entity.seen),
+                        row = InboxRow(row.second, threadCount = 1, unread = !row.first.seen),
                     )
                 }
         }
@@ -4923,47 +4920,24 @@ class MailRepository(
      * newer — messages gone from the list, not merely miscounted. N per-account groupings cannot
      * express that bug.
      */
-    fun observeUnifiedThreadWindow(scopes: List<InboxScope>, filter: MailFilter): Flow<List<ScopedInboxRow>> {
+    fun observeUnifiedThreadWindow(
+        scopes: List<InboxScope>,
+        filter: MailFilter,
+        sort: SortOrder = SortOrder.DATE_DESC,
+    ): Flow<List<ScopedInboxRow>> {
         if (scopes.isEmpty()) return flowOf(emptyList())
-        val fromQuery = filter.from.trim().lowercase().ifEmpty { null }
-        val toQuery = filter.to.trim().lowercase().ifEmpty { null }
-        val perAccount = scopes.map { scope ->
-            val sqlLimit = if (toQuery != null) {
-                maxOf(scope.limit, scope.limit * RECIPIENT_FILTER_HEADROOM)
-            } else {
-                scope.limit
-            }
-            emailDao.observeMailboxThreadWindow(
-                accountId = scope.accountId,
-                mailboxId = scope.mailboxId,
-                limit = sqlLimit,
-                unread = filter.unread,
-                starred = filter.starred,
-                withAttachment = filter.hasAttachment,
-                tagLike = filter.tag?.let(EmailKeywords::likePattern),
-                fromQuery = fromQuery,
-                toQuery = toQuery,
-            )
-        }
-        return combine(perAccount) { windows ->
+        val order = threadOrder(sort)
+        return combine(scopes.map { threadWindow(it, filter, sort) }) { windows ->
             scopes.indices
-                .flatMap { i ->
-                    val mapped = windows[i].map { it to it.email.toEmail() }
-                    val kept = if (toQuery != null) {
-                        mapped.filter { (_, email) -> email.matchesFilter(filter) }.take(scopes[i].limit)
-                    } else {
-                        mapped
-                    }
-                    kept.map { (row, email) -> Triple(scopes[i].accountId, row, email) }
-                }
-                .sortedByDescending { it.second.email.sortKey }
-                .map { (account, row, email) ->
+                .flatMap { i -> windows[i].map { scopes[i].accountId to it } }
+                .sortedWith { a, b -> order.compare(a.second, b.second) }
+                .map { (account, row) ->
                     ScopedInboxRow(
                         accountId = account,
                         row = InboxRow(
-                            email = email,
-                            threadCount = row.threadCount,
-                            unread = row.threadUnread,
+                            email = row.second,
+                            threadCount = row.first.threadCount,
+                            unread = row.first.threadUnread,
                         ),
                     )
                 }
@@ -6199,7 +6173,7 @@ class MailRepository(
         if (credentials.protocol == MailProtocol.IMAP) {
             val (mb, uid) = imapTarget(emailId) ?: error("Couldn't locate the message.")
             val section = part.partId ?: error("Attachment has no section.")
-            return imap.fetchAttachment(credentials, mb, uid, section, part.encoding)
+            return imap.fetchAttachment(credentials, mb, uid, section, part.encoding, part.size)
         }
         val ctx = connect(credentials)
         val blobId = part.blobId ?: error("Attachment has no blob.")

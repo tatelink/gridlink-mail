@@ -43,6 +43,14 @@ data class MailFilter(
     val from: String = "",
     /** Case-insensitive substring match against To/Cc recipient display name or email address. */
     val to: String = "",
+    /** Case-insensitive substring match against the subject line. */
+    val subject: String = "",
+    /**
+     * Text inside the message. The phone keeps only a preview line of each cached message, so a
+     * preview hit answers at once and the server's body search answers for the rest: see
+     * [InboxScope.textIds].
+     */
+    val text: String = "",
 ) {
     /** True when a non-blank sender filter is active. */
     val hasFrom: Boolean get() = from.isNotBlank()
@@ -50,16 +58,25 @@ data class MailFilter(
     /** True when a non-blank recipient filter is active. */
     val hasTo: Boolean get() = to.isNotBlank()
 
+    /** True when a non-blank subject filter is active. */
+    val hasSubject: Boolean get() = subject.isNotBlank()
+
+    /** True when a non-blank message text filter is active. */
+    val hasText: Boolean get() = text.isNotBlank()
+
+    /** Any typed filter, which an open search answers even with nothing typed in the pill. */
+    val hasTyped: Boolean get() = hasFrom || hasTo || hasSubject || hasText
+
     /** True when nothing is being filtered — the query degenerates to the plain window. */
     val isEmpty: Boolean
-        get() = !unread && !starred && !hasAttachment && tag == null && !hasFrom && !hasTo
+        get() = !unread && !starred && !hasAttachment && tag == null && !hasTyped
 
     /** True when at least one filter is on, i.e. the list on screen is a subset. */
     val isActive: Boolean get() = !isEmpty
 
     /** How many filters are on. Drives "3 filters" style summaries; never used as a boolean. */
     val count: Int
-        get() = listOf(unread, starred, hasAttachment, tag != null, hasFrom, hasTo).count { it }
+        get() = listOf(unread, starred, hasAttachment, tag != null, hasFrom, hasTo, hasSubject, hasText).count { it }
 
     companion object {
         val none = MailFilter()
@@ -77,8 +94,14 @@ fun Email.matchesFilter(filter: MailFilter): Boolean {
     if (filter.isEmpty) return true
     return matchesFilterFlags(filter) &&
         from.matchesAddressNeedle(filter.from.trim()) &&
-        (to + cc).matchesAddressNeedle(filter.to.trim())
+        matchesRecipient(filter) &&
+        subject.orEmpty().contains(filter.subject.trim(), ignoreCase = true) &&
+        preview.orEmpty().contains(filter.text.trim(), ignoreCase = true)
 }
+
+/** The To/Cc half alone, which SQL can only approximate over the packed recipients column. */
+internal fun Email.matchesRecipient(filter: MailFilter): Boolean =
+    (to + cc).matchesAddressNeedle(filter.to.trim())
 
 private fun Email.matchesFilterFlags(filter: MailFilter): Boolean =
     (!filter.unread || !isSeen) &&

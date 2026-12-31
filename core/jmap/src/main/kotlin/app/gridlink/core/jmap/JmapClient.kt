@@ -3230,6 +3230,7 @@ internal fun searchFilter(
         }
     }
     if (query.subject.isNotBlank()) conditions.add { put("subject", query.subject.trim()) }
+    if (query.body.isNotBlank()) conditions.add { put("body", query.body.trim()) }
     if (query.hasAttachment) conditions.add { put("hasAttachment", true) }
     // RFC 8621 §4.4.1 `hasKeyword`, with the IMAP `\Flagged` flag under its JMAP name `$flagged`
     // (RFC 8621 §4.1.1) — escaped here because Kotlin would otherwise read it as a template.

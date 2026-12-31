@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -385,6 +386,52 @@ class SettingsRepository(
             if (!show) it[KEY_UNIFIED_INBOX] = false
         }
     }
+
+    /**
+     * Accounts the reader took OUT of "All inboxes" (Settings > Accounts, 2.1.17).
+     *
+     * The ones left out and not the ones let in, so an account added later is in the merged list
+     * from the start, as it always was. Read it through [mergedInboxAccounts], never on its own.
+     */
+    val mergedInboxExcluded: Flow<Set<String>> =
+        dataStore.data.map { it[KEY_MERGED_EXCLUDED].orEmpty() }.distinctUntilChanged()
+
+    suspend fun setInMergedInbox(accountId: String, included: Boolean) {
+        dataStore.edit {
+            val out = it[KEY_MERGED_EXCLUDED].orEmpty()
+            it[KEY_MERGED_EXCLUDED] = if (included) out - accountId else out + accountId
+        }
+    }
+
+    /**
+     * The order each mail list is in, by [folderSortKey]. A list missing here is newest first.
+     */
+    val folderSorts: Flow<Map<String, SortOrder>> =
+        dataStore.data.map { FolderSortCodec.decode(it[KEY_FOLDER_SORTS]) }.distinctUntilChanged()
+
+    suspend fun setFolderSort(key: String, order: SortOrder) {
+        dataStore.edit {
+            val now = FolderSortCodec.decode(it[KEY_FOLDER_SORTS])
+            // Newest first is what a list with no entry is, so choosing it forgets the entry.
+            val next = if (order == SortOrder.DATE_DESC) now - key else now + (key to order)
+            it[KEY_FOLDER_SORTS] = FolderSortCodec.encode(next)
+        }
+    }
+
+    /** The folders mail was last moved to in [accountId], newest first. Never leaves the phone. */
+    fun recentMoveFolders(accountId: String): Flow<List<String>> =
+        dataStore.data.map { it[recentMovesKey(accountId)].orEmpty().lines().filter(String::isNotEmpty) }
+            .distinctUntilChanged()
+
+    suspend fun addRecentMoveFolder(accountId: String, mailboxId: String) {
+        dataStore.edit {
+            val key = recentMovesKey(accountId)
+            val before = it[key].orEmpty().lines().filter { id -> id.isNotEmpty() && id != mailboxId }
+            it[key] = (listOf(mailboxId) + before).take(RECENT_MOVES_KEPT).joinToString("\n")
+        }
+    }
+
+    private fun recentMovesKey(accountId: String) = stringPreferencesKey("recent_moves_$accountId")
 
     /**
      * Gather automated senders (no-reply@, notifications@, and the rest of the list in
@@ -769,6 +816,8 @@ class SettingsRepository(
         swipeLeft = swipeLeftAction.first().name,
         swipeLeftFar = swipeLeftFarAction.first().name,
         sortOrder = sortOrder.first().name,
+        folderSorts = folderSorts.first().mapValues { it.value.name },
+        mergedInboxExcluded = mergedInboxExcluded.first().toList(),
         contactSuggestions = contactSuggestions.first(),
         stripTracking = stripTrackingParams.first(),
         confirmLinks = confirmLinks.first(),
@@ -810,6 +859,10 @@ class SettingsRepository(
         backup.swipeLeft?.let { v -> runCatching { SwipeAction.valueOf(v) }.getOrNull()?.let { setSwipeLeftAction(it) } }
         backup.swipeLeftFar?.let { v -> runCatching { SwipeAction.valueOf(v) }.getOrNull()?.let { setSwipeLeftFarAction(it) } }
         backup.sortOrder?.let { v -> runCatching { SortOrder.valueOf(v) }.getOrNull()?.let { setSortOrder(it) } }
+        backup.folderSorts?.forEach { (key, name) ->
+            runCatching { SortOrder.valueOf(name) }.getOrNull()?.let { setFolderSort(key, it) }
+        }
+        backup.mergedInboxExcluded?.forEach { setInMergedInbox(it, included = false) }
         backup.contactSuggestions?.let { setContactSuggestions(it) }
         backup.stripTracking?.let { setStripTrackingParams(it) }
         backup.confirmLinks?.let { setConfirmLinks(it) }
@@ -909,6 +962,11 @@ class SettingsRepository(
         private val KEY_CONVERSATION_VIEW = booleanPreferencesKey("conversation_view")
         private val KEY_UNIFIED_INBOX = booleanPreferencesKey("unified_inbox")
         private val KEY_SHOW_ALL_INBOXES = booleanPreferencesKey("show_all_inboxes")
+        private val KEY_MERGED_EXCLUDED = stringSetPreferencesKey("merged_inbox_excluded")
+        private val KEY_FOLDER_SORTS = stringPreferencesKey("folder_sorts")
+
+        /** More than the Move sheet shows, so a folder that is refused there does not leave a gap. */
+        private const val RECENT_MOVES_KEPT = 6
         private val KEY_THREAD_TOOLBAR = stringSetPreferencesKey("thread_toolbar_actions")
         private val KEY_BUNDLE_AUTOMATED = booleanPreferencesKey("bundle_automated")
         private val KEY_MARK_READ_ON_OPEN = booleanPreferencesKey("mark_read_on_open")

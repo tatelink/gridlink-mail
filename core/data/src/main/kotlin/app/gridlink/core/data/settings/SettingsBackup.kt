@@ -28,6 +28,10 @@ data class SettingsBackup(
     val swipeLeft: String? = null,
     val swipeLeftFar: String? = null,
     val sortOrder: String? = null,
+    /** [SortOrder] names by [folderSortKey], for the lists that are not newest first. */
+    val folderSorts: Map<String, String>? = null,
+    /** Accounts left out of "All inboxes". */
+    val mergedInboxExcluded: List<String>? = null,
     val contactSuggestions: Boolean? = null,
     val stripTracking: Boolean? = null,
     val confirmLinks: Boolean? = null,
