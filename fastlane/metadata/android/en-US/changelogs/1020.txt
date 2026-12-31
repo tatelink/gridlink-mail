@@ -1,0 +1,8 @@
+Gridlink Mail 2.1.17.
+
+- Attachments: fixed PDFs saved with 0 KB. Files open in the app you choose.
+- Search looks in every folder, and results can be selected.
+- Sort each folder. Filter by subject or text, in the inbox or all mail.
+- Edit the quoted text in replies and forwards. Add several pictures at once.
+- Choose the accounts in All inboxes. Find a folder when moving mail.
+- New mail: a dead connection is noticed within minutes.
