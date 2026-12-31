@@ -1,6 +1,7 @@
 package app.gridlink.ui.gridlink
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import app.gridlink.R
 import app.gridlink.core.data.settings.SortOrder
 import app.gridlink.ui.theme.GridlinkDimens
+import app.gridlink.ui.theme.GridlinkMotion
 import app.gridlink.ui.theme.GridlinkSpacing
 import app.gridlink.ui.theme.GridlinkTheme
 import app.gridlink.ui.theme.GridlinkType
@@ -218,6 +220,13 @@ fun GridlinkFolderMailScreen(
     val selecting = searching && picked.isNotEmpty()
     val results = search?.results.orEmpty()
     BackHandler(enabled = selecting) { picked = emptySet() }
+    // The ticks' column, opened and closed as the inbox does it.
+    val animatedGutter by animateDpAsState(
+        targetValue = if (selecting) GridlinkDimens.selectionGutter else 0.dp,
+        animationSpec = GridlinkMotion.standard(),
+        label = "selectionGutter",
+    )
+    val gutter = animatedGutter.coerceAtLeast(0.dp)
 
     fun applyToPicked(action: GridlinkSelectionAction) {
         val ids = picked
@@ -420,7 +429,7 @@ fun GridlinkFolderMailScreen(
             GridlinkSearchResults(
                 query = activeQuery,
                 search = search,
-                gutter = 0.dp,
+                gutter = gutter,
                 currentId = currentId,
                 scope = GridlinkSearchScope(folder.id, folder.name, searchHere) { here ->
                     searchHere = here

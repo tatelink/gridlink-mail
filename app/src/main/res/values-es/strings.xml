@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Mover al final</string>
     <string name="settings_account_open_settings">Ajustes de la cuenta</string>
     <string name="settings_show_all_inboxes">Mostrar «Todas las bandejas de entrada» en el menú</string>
-    <string name="settings_show_all_inboxes_summary">Una lista con todas las bandejas de entrada que elijas abajo.</string>
+    <string name="settings_show_all_inboxes_summary">Una lista con todas las bandejas de entrada que elijas.</string>
     <string name="inbox_all_inboxes_open">Abrir Todas las bandejas de entrada</string>
     <string name="inbox_all_inboxes_hide">Ocultar Todas las bandejas de entrada</string>
     <string name="inbox_all_inboxes_actions">Opciones de Todas las bandejas de entrada</string>

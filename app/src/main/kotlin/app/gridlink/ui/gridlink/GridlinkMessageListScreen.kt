@@ -1746,9 +1746,9 @@ internal fun GridlinkSearchResults(
  * that says "invoice" would be wrong in the worst way, which is almost-right.
  *
  * ## What the rows deliberately do not do
- * No swipes, no long-press, no selection. A result row is a way to FIND a message, and the thread
- * it opens has every action; a swipe here would also need [GridlinkMessageListScreen.removedIds]-style
- * exit choreography over a list that a newer answer can replace wholesale at any emission.
+ * No swipes: one would need [GridlinkMessageListScreen.removedIds]-style exit choreography over a
+ * list that a newer answer can replace wholesale at any emission. A long press ticks a result, and
+ * the toolbar then acts on every ticked one.
  */
 @Composable
 private fun GridlinkSearchAnswer(

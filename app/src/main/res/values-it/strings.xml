@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Sposta in fondo</string>
     <string name="settings_account_open_settings">Impostazioni account</string>
     <string name="settings_show_all_inboxes">Mostra «Tutte le caselle di posta» nel menu</string>
-    <string name="settings_show_all_inboxes_summary">Un unico elenco con tutte le caselle che scegli qui sotto.</string>
+    <string name="settings_show_all_inboxes_summary">Un unico elenco con tutte le caselle che scegli.</string>
     <string name="inbox_all_inboxes_open">Apri Tutte le caselle di posta</string>
     <string name="inbox_all_inboxes_hide">Nascondi Tutte le caselle di posta</string>
     <string name="inbox_all_inboxes_actions">Opzioni di Tutte le caselle di posta</string>

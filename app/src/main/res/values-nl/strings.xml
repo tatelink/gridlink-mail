@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Onderaan zetten</string>
     <string name="settings_account_open_settings">Accountinstellingen</string>
     <string name="settings_show_all_inboxes">“Alle postvakken IN” in het menu tonen</string>
-    <string name="settings_show_all_inboxes_summary">Eén lijst met elk postvak IN dat je hieronder kiest.</string>
+    <string name="settings_show_all_inboxes_summary">Eén lijst met elk postvak IN dat je kiest.</string>
     <string name="inbox_all_inboxes_open">Alle postvakken IN openen</string>
     <string name="inbox_all_inboxes_hide">Alle postvakken IN verbergen</string>
     <string name="inbox_all_inboxes_actions">Opties voor Alle postvakken IN</string>

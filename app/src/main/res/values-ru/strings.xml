@@ -457,7 +457,7 @@
     <string name="settings_account_move_bottom">Переместить в конец</string>
     <string name="settings_account_open_settings">Настройки аккаунта</string>
     <string name="settings_show_all_inboxes">Показывать «Все входящие» в меню</string>
-    <string name="settings_show_all_inboxes_summary">Один список со всеми входящими, выбранными ниже.</string>
+    <string name="settings_show_all_inboxes_summary">Один список со всеми входящими, которые вы выберете.</string>
     <string name="inbox_all_inboxes_open">Открыть «Все входящие»</string>
     <string name="inbox_all_inboxes_hide">Скрыть «Все входящие»</string>
     <string name="inbox_all_inboxes_actions">Параметры «Все входящие»</string>

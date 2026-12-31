@@ -41,6 +41,15 @@ class GridlinkMailGroupTest {
         assertEquals(listOf(listOf("2"), listOf("1", "3")), groups.map { g -> g.rows.map { it.id } })
     }
 
+    @Test fun `mail from two names that read as one is newest first under the one heading`() {
+        val me = listOf(
+            mail("home-old", "Me").copy(receivedAt = "2026-11-07T10:00:00Z"),
+            mail("undated", "Me"),
+            mail("work-new", "Me").copy(receivedAt = "2026-11-07T13:00:00+02:00"),
+        )
+        assertEquals(listOf(listOf("work-new", "home-old", "undated")), ids(SortOrder.SENDER, me))
+    }
+
     @Test fun `unread and starred head the list, with the rest under its own heading`() {
         val unread = gridlinkMailGroups(rows, SortOrder.UNREAD_FIRST)
         assertEquals(listOf(R.string.gl_list_filter_unread, R.string.gl_list_sort_rest), unread.map { it.title })

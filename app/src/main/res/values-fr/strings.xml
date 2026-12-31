@@ -456,7 +456,7 @@
     <string name="settings_account_move_bottom">Placer en bas</string>
     <string name="settings_account_open_settings">Paramètres du compte</string>
     <string name="settings_show_all_inboxes">Afficher « Toutes les boîtes de réception » dans le menu</string>
-    <string name="settings_show_all_inboxes_summary">Une seule liste avec toutes les boîtes de réception choisies ci-dessous.</string>
+    <string name="settings_show_all_inboxes_summary">Une seule liste avec toutes les boîtes de réception que vous choisissez.</string>
     <string name="inbox_all_inboxes_open">Ouvrir Toutes les boîtes de réception</string>
     <string name="inbox_all_inboxes_hide">Masquer Toutes les boîtes de réception</string>
     <string name="inbox_all_inboxes_actions">Options de Toutes les boîtes de réception</string>

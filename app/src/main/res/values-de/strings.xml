@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Ganz nach unten</string>
     <string name="settings_account_open_settings">Kontoeinstellungen</string>
     <string name="settings_show_all_inboxes">„Alle Posteingänge“ im Menü anzeigen</string>
-    <string name="settings_show_all_inboxes_summary">Eine Liste mit allen Posteingängen, die du unten auswählst.</string>
+    <string name="settings_show_all_inboxes_summary">Eine Liste mit allen Posteingängen, die du auswählst.</string>
     <string name="inbox_all_inboxes_open">Alle Posteingänge öffnen</string>
     <string name="inbox_all_inboxes_hide">Alle Posteingänge ausblenden</string>
     <string name="inbox_all_inboxes_actions">Optionen für Alle Posteingänge</string>

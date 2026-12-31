@@ -3,6 +3,8 @@ package app.gridlink.ui.gridlink
 import androidx.annotation.StringRes
 import app.gridlink.R
 import app.gridlink.core.data.settings.SortOrder
+import java.time.Instant
+import java.time.OffsetDateTime
 
 /**
  * One headed run of rows in a mail list. The heading is [title], or [name] when it is somebody's
@@ -31,13 +33,20 @@ fun gridlinkMailGroups(
     SortOrder.DATE_ASC -> gridlinkDayGroups(rows, GridlinkSection.entries.reversed(), day)
     SortOrder.SENDER ->
         rows.groupBy { it.sender.trim().lowercase() }.map { (key, mail) ->
-            GridlinkMailGroup(key = "sender-$key", rows = mail, name = mail.first().sender.trim())
+            // The list is in the order of the names on the mail, and two of those can read as one here:
+            // the reader's own addresses are all "Me". Their mail is put back in date order.
+            val newestFirst = mail.sortedByDescending { it.arrived() }
+            GridlinkMailGroup(key = "sender-$key", rows = newestFirst, name = mail.first().sender.trim())
         }
     SortOrder.UNREAD_FIRST -> gridlinkSplit(rows, R.string.gl_list_filter_unread) { it.unread }
     SortOrder.FLAGGED_FIRST -> gridlinkSplit(rows, R.string.gl_list_filter_starred) { it.starred }
     SortOrder.SUBJECT ->
         if (rows.isEmpty()) emptyList() else listOf(GridlinkMailGroup(key = "subject", rows = rows))
 }
+
+/** When the row arrived. No date sorts last under newest first, as it does in the list itself. */
+private fun GridlinkMessage.arrived(): Instant =
+    receivedAt?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() } ?: Instant.MIN
 
 private fun gridlinkDayGroups(
     rows: List<GridlinkMessage>,

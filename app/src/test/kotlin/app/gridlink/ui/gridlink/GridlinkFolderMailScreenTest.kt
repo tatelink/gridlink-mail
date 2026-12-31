@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -142,6 +143,7 @@ class GridlinkFolderMailScreenTest {
         rule.waitForIdle()
         row(MAIL[1].subject).performClick()
         rule.onNodeWithText("2 selected").assertExists()
+        rule.onAllNodesWithContentDescription("Selected", useUnmergedTree = true).assertCountEquals(2)
         rule.onNodeWithText("Move").performClick()
         rule.waitForIdle()
         assertEquals(listOf(hits.map { it.id }.toSet() to true), movedMany)

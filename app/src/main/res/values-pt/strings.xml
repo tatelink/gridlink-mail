@@ -455,7 +455,7 @@
     <string name="settings_account_move_bottom">Mover para o fim</string>
     <string name="settings_account_open_settings">Configurações da conta</string>
     <string name="settings_show_all_inboxes">Mostrar “Todas as caixas de entrada” no menu</string>
-    <string name="settings_show_all_inboxes_summary">Uma lista com todas as caixas de entrada que você escolher abaixo.</string>
+    <string name="settings_show_all_inboxes_summary">Uma lista com todas as caixas de entrada que você escolher.</string>
     <string name="inbox_all_inboxes_open">Abrir Todas as caixas de entrada</string>
     <string name="inbox_all_inboxes_hide">Ocultar Todas as caixas de entrada</string>
     <string name="inbox_all_inboxes_actions">Opções de Todas as caixas de entrada</string>

@@ -185,8 +185,8 @@ private fun GridlinkMoveTree(
                 onClick = { onPick(match.folder) },
             )
         }
-        GridlinkSectionLabel(stringResource(R.string.gl_thread_move_all))
     }
+    GridlinkSectionLabel(stringResource(R.string.gl_thread_move_all))
     gridlinkMoveTargets(tree, open).forEach { row ->
         key(row.folder.id) {
             val refused = gridlinkMoveRefusal(row.folder, excludeId)

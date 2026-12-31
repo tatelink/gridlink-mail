@@ -457,7 +457,7 @@
     <string name="settings_account_move_bottom">Przenieś na dół</string>
     <string name="settings_account_open_settings">Ustawienia konta</string>
     <string name="settings_show_all_inboxes">Pokazuj „Wszystkie skrzynki odbiorcze” w menu</string>
-    <string name="settings_show_all_inboxes_summary">Jedna lista ze wszystkimi skrzynkami wybranymi poniżej.</string>
+    <string name="settings_show_all_inboxes_summary">Jedna lista ze wszystkimi skrzynkami, które wybierzesz.</string>
     <string name="inbox_all_inboxes_open">Otwórz Wszystkie skrzynki odbiorcze</string>
     <string name="inbox_all_inboxes_hide">Ukryj Wszystkie skrzynki odbiorcze</string>
     <string name="inbox_all_inboxes_actions">Opcje: Wszystkie skrzynki odbiorcze</string>

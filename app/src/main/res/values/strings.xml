@@ -572,7 +572,7 @@
     <string name="settings_account_move_bottom">Move to bottom</string>
     <string name="settings_account_open_settings">Account settings</string>
     <string name="settings_show_all_inboxes">Show \"All inboxes\" in the menu</string>
-    <string name="settings_show_all_inboxes_summary">One list with every inbox you pick below.</string>
+    <string name="settings_show_all_inboxes_summary">One list with every inbox you pick.</string>
     <string name="inbox_all_inboxes_open">Open All inboxes</string>
     <string name="inbox_all_inboxes_hide">Hide All inboxes</string>
     <string name="inbox_all_inboxes_actions">All inboxes options</string>

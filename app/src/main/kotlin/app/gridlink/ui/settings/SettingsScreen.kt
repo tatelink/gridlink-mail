@@ -3758,10 +3758,10 @@ private fun IncludedAccountsSection(
             AccountRow(
                 seed = account.username,
                 label = account.label(),
-                email = account.username,
+                // In the address's place and not under it, so the rows below never move.
+                email = if (last) stringResource(R.string.settings_included_last) else account.username,
                 isCurrent = false,
                 color = accountColorOf(colors[account.id] ?: account.color),
-                subtitle = if (last) stringResource(R.string.settings_included_last) else null,
                 onClick = { if (!last) onChange(account.id, !on) },
                 trailing = {
                     Switch(checked = on, onCheckedChange = { onChange(account.id, it) }, enabled = !last)
